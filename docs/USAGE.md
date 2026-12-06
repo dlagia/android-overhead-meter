@@ -28,7 +28,7 @@ Follow these procedures to obtain clean, reproducible, low-noise overhead measur
 
 ## Scenario 2: Single Root Module Overhead
 
-1. *(Optional, recommended for boot phase timing)* Flash `aom-collector-v1.1.0.zip` in Magisk / KernelSU / APatch. It has **0 background daemons, 0 mounts, and 0 Zygisk code**.
+1. *(Optional, recommended for boot phase timing)* Flash `aom-collector-v1.2.0.zip` in Magisk / KernelSU / APatch. It has **0 background daemons, 0 mounts, and 0 Zygisk code**. See [INSTALL_AND_UNINSTALL.md](INSTALL_AND_UNINSTALL.md) for full setup and verification steps.
 2. **Capture Baseline (A)**:
    - Disable the target module (leave only `aom_collector` enabled if installed), reboot, wait 2–3 minutes idle.
    - Select **`AUTO`** (or **`ROOT FULL`** to include cold-start), label `Baseline 0 Mods`, tap **Run Benchmark**.
@@ -37,7 +37,7 @@ Follow these procedures to obtain clean, reproducible, low-noise overhead measur
    - Run with the exact same mode, label `Module X`.
 4. Open **A/B Delta**, pick **Baseline (A)** and **Target (B)**:
    - Review the **Weighted Composite Overhead**, **Automated Bottleneck Diagnosis**, **Significance (`SIGNIFICANT` / `MARGINAL` / `NOISE`)**, and **Range check (`NORMAL` / `ELEVATED` / `HIGH`)**.
-   - Tap **Export MD** to share or archive a full Markdown report (or tap **JSON** on any snapshot for raw data).
+   - Tap **Save MD** to write the Markdown report directly to device storage (Downloads/Documents via SAF), or tap the Share icon. For full diagnostic bundles (`.zip`), `.log`, `.csv`, or raw `.json`, use the **Export Logs to Device Storage** card in the **Measure** tab.
 
 ---
 
@@ -80,5 +80,4 @@ Follow these procedures to obtain clean, reproducible, low-noise overhead measur
 
 ## Clean Uninstall (Zero Leftovers)
 
-- Uninstall the APK normally: all snapshots live in app-private storage (`filesDir/snapshots/`) and are removed automatically.
-- Remove `aom_collector` from Magisk/KernelSU/APatch and reboot: `uninstall.sh` deletes `/data/adb/aom` completely.
+See [docs/INSTALL_AND_UNINSTALL.md](INSTALL_AND_UNINSTALL.md#5-clean-uninstall-zero-leftovers) for the complete 4-step clean uninstall and root verification checklist.

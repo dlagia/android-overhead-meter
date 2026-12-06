@@ -4,7 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -70,6 +72,8 @@ import io.github.dlagia.aom.model.MetricSpec
 import io.github.dlagia.aom.model.OverheadSeverity
 import io.github.dlagia.aom.model.RunMode
 import io.github.dlagia.aom.model.Significance
+import io.github.dlagia.aom.storage.ExportFormat
+import io.github.dlagia.aom.storage.LogExporter
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -91,7 +95,22 @@ class MainActivity : ComponentActivity() {
 private fun AomApp(vm: MainViewModel = viewModel()) {
     val state by vm.uiState.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var pendingFormat by rememberSaveable { mutableStateOf(ExportFormat.FULL_ZIP) }
     val context = LocalContext.current
+
+    // Storage Access Framework (API 26-35, zero runtime storage permissions required)
+    val saveDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            vm.writeExportToUri(uri, pendingFormat)
+        }
+    }
+
+    fun requestSaveToStorage(format: ExportFormat) {
+        pendingFormat = format
+        saveDocumentLauncher.launch(LogExporter.suggestedFileName(format))
+    }
 
     fun shareFile(file: File, mime: String) {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -163,17 +182,20 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
                     state = state,
                     vm = vm,
                     onOpenUrl = ::openUrl,
-                    onExportJson = { snap -> vm.exportSnapshotJson(snap) { shareFile(it, "application/json") } }
+                    onExportJson = { snap -> vm.exportSnapshotJson(snap) { shareFile(it, "application/json") } },
+                    onSaveToStorage = ::requestSaveToStorage
                 )
                 1 -> CompareTab(
                     state = state,
                     vm = vm,
-                    onExport = { vm.exportComparisonReport { shareFile(it, "text/markdown") } }
+                    onShareMd = { vm.exportComparisonReport { shareFile(it, "text/markdown") } },
+                    onSaveToStorage = ::requestSaveToStorage
                 )
                 2 -> MultiModuleTab(
                     state = state,
                     vm = vm,
-                    onExport = { vm.exportMultiModuleReport { shareFile(it, "text/markdown") } }
+                    onShareMd = { vm.exportMultiModuleReport { shareFile(it, "text/markdown") } },
+                    onSaveToStorage = ::requestSaveToStorage
                 )
                 3 -> ReferenceTab(onOpenUrl = ::openUrl)
             }
@@ -187,7 +209,8 @@ private fun MeasureTab(
     state: UiState,
     vm: MainViewModel,
     onOpenUrl: (String) -> Unit,
-    onExportJson: (BenchmarkSnapshot) -> Unit
+    onExportJson: (BenchmarkSnapshot) -> Unit,
+    onSaveToStorage: (ExportFormat) -> Unit
 ) {
     LazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -280,12 +303,48 @@ private fun MeasureTab(
                         LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
                     }
                     Text(state.statusText, style = MaterialTheme.typography.bodySmall)
+                    if (state.exportMessage != null) {
+                        Text(
+                            state.exportMessage,
+                            color = MaterialTheme.colorScheme.secondary,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     if (state.lastError != null) {
                         Text(
                             "Error: ${state.lastError}",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall
                         )
+                    }
+                }
+            }
+        }
+
+        if (state.snapshots.isNotEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Export Logs to Device Storage", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Saves directly to any folder (Downloads/Documents) via Android Storage Access Framework — zero storage permissions required.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.FULL_ZIP) }) {
+                                Text("Full Bundle (.zip)")
+                            }
+                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.DIAGNOSTIC_LOG) }) {
+                                Text("Diagnostic (.log)")
+                            }
+                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.CSV_METRICS) }) {
+                                Text("Table (.csv)")
+                            }
+                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.JSON_ALL) }) {
+                                Text("Raw (.json)")
+                            }
+                        }
                     }
                 }
             }
@@ -438,7 +497,12 @@ private fun SnapshotEnvironmentCard(snap: BenchmarkSnapshot, onExportJson: () ->
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CompareTab(state: UiState, vm: MainViewModel, onExport: () -> Unit) {
+private fun CompareTab(
+    state: UiState,
+    vm: MainViewModel,
+    onShareMd: () -> Unit,
+    onSaveToStorage: (ExportFormat) -> Unit
+) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -491,9 +555,13 @@ private fun CompareTab(state: UiState, vm: MainViewModel, onExport: () -> Unit) 
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            OutlinedButton(onClick = onExport) {
-                                Icon(Icons.Default.Share, contentDescription = null)
-                                Text(" Export MD")
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { onSaveToStorage(ExportFormat.COMPARE_MD) }) {
+                                    Text("Save MD")
+                                }
+                                OutlinedButton(onClick = onShareMd) {
+                                    Icon(Icons.Default.Share, contentDescription = "Share")
+                                }
                             }
                         }
                         Text(
@@ -565,7 +633,12 @@ private fun CompareTab(state: UiState, vm: MainViewModel, onExport: () -> Unit) 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MultiModuleTab(state: UiState, vm: MainViewModel, onExport: () -> Unit) {
+private fun MultiModuleTab(
+    state: UiState,
+    vm: MainViewModel,
+    onShareMd: () -> Unit,
+    onSaveToStorage: (ExportFormat) -> Unit
+) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -616,10 +689,16 @@ private fun MultiModuleTab(state: UiState, vm: MainViewModel, onExport: () -> Un
         val report = state.multiModuleReport
         if (report != null) {
             item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    OutlinedButton(onClick = onExport) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                ) {
+                    OutlinedButton(onClick = { onSaveToStorage(ExportFormat.MULTI_MD) }) {
+                        Text("Save MD to Storage")
+                    }
+                    OutlinedButton(onClick = onShareMd) {
                         Icon(Icons.Default.Share, contentDescription = null)
-                        Text(" Export Multi-Module MD")
+                        Text(" Share")
                     }
                 }
             }
@@ -644,6 +723,16 @@ private fun MultiModuleTab(state: UiState, vm: MainViewModel, onExport: () -> Un
 @Composable
 private fun ReferenceTab(onOpenUrl: (String) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Installation & Clean Uninstall", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Install (Non-Root): Download AndroidOverheadMeter-release.apk -> verify SHA-256 -> install -> run NON ROOT ONLY.", style = MaterialTheme.typography.bodySmall)
+                    Text("Install (Root + Boot Collector): Grant su to io.github.dlagia.aom in Magisk/KSU/APatch -> optionally flash aom-collector-v1.2.0.zip -> reboot once.", style = MaterialTheme.typography.bodySmall)
+                    Text("Clean Uninstall: 1) Uninstall APK (Android wipes /data/user/0/io.github.dlagia.aom automatically). 2) Remove aom_collector in root manager & reboot (uninstall.sh removes /data/adb/aom). 3) Delete any exported logs you saved in Downloads/Documents.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

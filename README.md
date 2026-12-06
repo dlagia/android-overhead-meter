@@ -27,11 +27,12 @@ Measures and isolates real-world latency, memory, VFS, procfs, boot, and CPU ove
 |       App Cold-Start (`am start -W`)                                   |
 |     - Statistical A/B Engine: Median/MAD/SNR, Normal-Range Severity,   |
 |       Automated Bottleneck Diagnosis, Multi-Module Interaction,        |
-|       Live Stability Pre-Check, Markdown & JSON Export                 |
+|       Live Stability Pre-Check, Direct Storage Log Export              |
+|       (.zip / .log / .csv / .json / .md via SAF — zero storage perms)  |
 +-----------------------------------+------------------------------------+
                                     | reads optional boot snapshot
 +-----------------------------------v------------------------------------+
-|  2. Root Module Collector (`aom-collector-v1.1.0.zip`) — OPTIONAL      |
+|  2. Root Module Collector (`aom-collector-v1.2.0.zip`) — OPTIONAL      |
 |     - Zero daemon, zero Zygisk, zero system/ mount (0 KB idle RAM)     |
 |     - Records monotonic `post-fs-data`, `service`, and `boot_completed`|
 |       timestamps atomically to `/data/adb/aom/boot_snapshot.json`      |
@@ -58,6 +59,7 @@ Measures and isolates real-world latency, memory, VFS, procfs, boot, and CPU ove
 
 | Document | Contents |
 |---|---|
+| [docs/INSTALL_AND_UNINSTALL.md](docs/INSTALL_AND_UNINSTALL.md) | Detailed step-by-step Non-Root & Root installation, SHA-256 verification, direct storage log export, and zero-leftover clean uninstall verification. |
 | [docs/METHODOLOGY.md](docs/METHODOLOGY.md) | Exact statistical formulas (Hyndman-Fan Type-7 quantiles, MAD, SNR noise-floor, multi-module interaction, composite weights, automated bottleneck attribution). |
 | [docs/REFERENCE_RANGES.md](docs/REFERENCE_RANGES.md) | Detailed normal vs elevated vs high overhead bands per metric and per root/hook/SuSFS layer, plus root-cause remediation tips. |
 | [docs/SOURCES.md](docs/SOURCES.md) | Unambiguous primary documentation URLs (Linux kernel docs, man7.org, AOSP, Magisk, KernelSU, APatch, SuSFS, ReZygisk, LSPosed/LSPlant, peer-reviewed statistics papers) and useful engineering links. |
@@ -71,7 +73,7 @@ Measures and isolates real-world latency, memory, VFS, procfs, boot, and CPU ove
 ### Prebuilt Releases
 Download verified APKs, the optional Root Module ZIP, and SHA-256 checksums from [GitHub Releases](https://github.com/dlagia/android-overhead-meter/releases):
 - `AndroidOverheadMeter-release.apk` (`arm64-v8a` + `armeabi-v7a`, Android 8.0+)
-- `aom-collector-v1.1.0.zip` (+ `.sha256`, optional Magisk/KernelSU/APatch module)
+- `aom-collector-v1.2.0.zip` (+ `.sha256`, optional Magisk/KernelSU/APatch module)
 
 ### Build & Verify Locally
 ```bash

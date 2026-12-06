@@ -1,6 +1,7 @@
 package io.github.dlagia.aom.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.dlagia.aom.collector.BenchmarkRunner
@@ -11,7 +12,10 @@ import io.github.dlagia.aom.model.ComparisonReport
 import io.github.dlagia.aom.model.LivePreCheck
 import io.github.dlagia.aom.model.MultiModuleReport
 import io.github.dlagia.aom.model.RunMode
+import io.github.dlagia.aom.storage.ExportFormat
+import io.github.dlagia.aom.storage.LogExporter
 import io.github.dlagia.aom.storage.SnapshotStore
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +42,7 @@ data class UiState(
     val multiBaselineId: String? = null,
     val multiSingleIds: Set<String> = emptySet(),
     val multiCombinedId: String? = null,
+    val exportMessage: String? = null,
     val lastError: String? = null
 ) {
     val comparisonReport: ComparisonReport?
@@ -214,6 +219,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val file = withContext(Dispatchers.IO) { store.exportMultiModuleMarkdown(report) }
             onReady(file)
+        }
+    }
+
+    fun writeExportToUri(uri: Uri, format: ExportFormat) {
+        val state = _uiState.value
+        if (state.snapshots.isEmpty()) {
+            _uiState.update { it.copy(exportMessage = "No snapshots available to export.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(exportMessage = "Writing ${format.label} to device storage...") }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val includeRoot = state.selectedMode != RunMode.NON_ROOT_ONLY
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                        ?: error("Unable to open destination file stream.")
+                    out.use { stream ->
+                        when (format) {
+                            ExportFormat.JSON_ALL -> {
+                                stream.write(
+                                    LogExporter.buildAllSnapshotsJson(state.snapshots)
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                            }
+                            ExportFormat.CSV_METRICS -> {
+                                stream.write(
+                                    LogExporter.buildMetricsCsv(state.snapshots)
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                            }
+                            ExportFormat.DIAGNOSTIC_LOG -> {
+                                val sysAudit = LogExporter.collectSystemAuditDump(includeRoot)
+                                val logText = LogExporter.buildDiagnosticLog(
+                                    snapshots = state.snapshots,
+                                    comparison = state.comparisonReport,
+                                    multiModule = state.multiModuleReport,
+                                    rootAuditLog = sysAudit
+                                )
+                                stream.write(logText.toByteArray(StandardCharsets.UTF_8))
+                            }
+                            ExportFormat.COMPARE_MD -> {
+                                val cmp = state.comparisonReport
+                                    ?: error("Select two distinct snapshots in A/B Delta first.")
+                                stream.write(
+                                    LogExporter.buildComparisonMarkdownText(cmp)
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                            }
+                            ExportFormat.MULTI_MD -> {
+                                val multi = state.multiModuleReport
+                                    ?: error("Select Baseline, >=2 Singles, and Combined in Multi-Mod first.")
+                                stream.write(
+                                    LogExporter.buildMultiModuleMarkdownText(multi)
+                                        .toByteArray(StandardCharsets.UTF_8)
+                                )
+                            }
+                            ExportFormat.FULL_ZIP -> {
+                                val sysAudit = LogExporter.collectSystemAuditDump(includeRoot)
+                                LogExporter.writeFullZipBundle(
+                                    output = stream,
+                                    snapshots = state.snapshots,
+                                    comparison = state.comparisonReport,
+                                    multiModule = state.multiModuleReport,
+                                    rootAuditLog = sysAudit
+                                )
+                            }
+                        }
+                        stream.flush()
+                    }
+                }
+            }
+            _uiState.update {
+                if (result.isSuccess) {
+                    it.copy(exportMessage = "Saved ${format.label} to device storage.", lastError = null)
+                } else {
+                    it.copy(
+                        exportMessage = null,
+                        lastError = "Export failed: ${result.exceptionOrNull()?.message ?: "unknown error"}"
+                    )
+                }
+            }
         }
     }
 
