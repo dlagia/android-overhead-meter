@@ -1,9 +1,11 @@
 package io.github.dlagia.aom.collector
 
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 data class CommandResult(
@@ -19,16 +21,36 @@ data class CommandResult(
  * Safe one-shot root command executor:
  * - No persistent background root daemon (zero observer effect when idle).
  * - Strict wall-clock timeout + forcible cleanup (zero zombie processes).
- * - Concurrent bounded stream draining (zero pipe deadlock, zero OOM, zero FD leaks).
+ * - Concurrent bounded stream draining with atomic visibility (zero pipe deadlock, zero OOM, zero FD leaks).
  */
 object SafeSuExecutor {
     private const val MAX_OUTPUT_BYTES = 2 * 1024 * 1024
     private val COMPONENT_REGEX = Regex("^[a-zA-Z0-9._]+/[a-zA-Z0-9._$]+$")
     private val PACKAGE_REGEX = Regex("^[a-zA-Z0-9._]+$")
+    private val SU_CANDIDATE_PATHS = listOf(
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/su/bin/su",
+        "/data/adb/ksu/bin/su",
+        "/data/adb/ap/bin/su",
+        "/vendor/bin/su"
+    )
 
     fun isValidComponent(component: String): Boolean = COMPONENT_REGEX.matches(component)
 
     fun isValidPackage(pkg: String): Boolean = PACKAGE_REGEX.matches(pkg)
+
+    /**
+     * Non-invasive check for su binary presence (never triggers a Superuser prompt).
+     */
+    fun hasSuBinaryHint(): Boolean {
+        if (SU_CANDIDATE_PATHS.any { File(it).exists() }) return true
+        val pathEnv = System.getenv("PATH") ?: return false
+        return pathEnv.split(':').any { dir ->
+            dir.isNotBlank() && File(dir, "su").exists()
+        }
+    }
 
     fun isRootAvailable(timeoutMs: Long = 3500L): Boolean {
         val res = runSu("id -u", timeoutMs)
@@ -47,22 +69,24 @@ object SafeSuExecutor {
         var process: Process? = null
         return try {
             process = ProcessBuilder(cmd).start()
-            // Close stdin immediately so sub-commands never hang waiting for input.
             runCatching { process.outputStream.close() }
 
-            var stdoutText = ""
-            var stderrText = ""
+            val stdoutRef = AtomicReference("")
+            val stderrRef = AtomicReference("")
 
             val outThread = thread(start = true, isDaemon = true, name = "aom-stdout") {
-                stdoutText = readBounded(process.inputStream, MAX_OUTPUT_BYTES)
+                stdoutRef.set(readBounded(process.inputStream, MAX_OUTPUT_BYTES))
             }
             val errThread = thread(start = true, isDaemon = true, name = "aom-stderr") {
-                stderrText = readBounded(process.errorStream, MAX_OUTPUT_BYTES / 4)
+                stderrRef.set(readBounded(process.errorStream, MAX_OUTPUT_BYTES / 4))
             }
 
             val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 process.destroyForcibly()
+                // Close pipes before joining so blocked reader threads exit immediately.
+                runCatching { process.inputStream.close() }
+                runCatching { process.errorStream.close() }
             }
 
             outThread.join(1000L)
@@ -71,8 +95,8 @@ object SafeSuExecutor {
             val code = if (finished) process.exitValue() else -1
             CommandResult(
                 exitCode = code,
-                stdout = stdoutText,
-                stderr = stderrText,
+                stdout = stdoutRef.get(),
+                stderr = stderrRef.get(),
                 timedOut = !finished
             )
         } catch (e: Exception) {
@@ -95,23 +119,24 @@ object SafeSuExecutor {
     }
 
     private fun readBounded(stream: InputStream, maxBytes: Int): String {
+        val hardDrainLimit = maxBytes * 2
         return try {
             stream.use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(8192)
-                var total = 0
+                var captured = 0
+                var drained = 0
                 while (true) {
                     val n = input.read(buf)
                     if (n <= 0) break
-                    val remaining = maxBytes - total
+                    drained += n
+                    val remaining = maxBytes - captured
                     if (remaining > 0) {
                         val toWrite = minOf(n, remaining)
                         out.write(buf, 0, toWrite)
-                        total += toWrite
+                        captured += toWrite
                     }
-                    // Continue draining stream up to EOF or process exit so pipe never stalls
-                    // if output exceeds cap, cap hard drain at 4x maxBytes.
-                    if (total >= maxBytes) {
+                    if (drained >= hardDrainLimit) {
                         break
                     }
                 }

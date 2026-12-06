@@ -9,6 +9,7 @@ import android.os.Process
 import io.github.dlagia.aom.model.EnvironmentInfo
 import io.github.dlagia.aom.model.LivePreCheck
 import java.io.File
+import java.util.Locale
 
 data class RootAuditExtras(
     val rootManager: String = "None / Non-Root",
@@ -90,16 +91,17 @@ object EnvironmentAudit {
         val load = readLoadAvg1m()
         val battery = readBatteryPct(context)
         val gov = readCpuGovernor(useRoot = false)
-        val root = SafeSuExecutor.isRootAvailable(2000L)
+        // Non-invasive hint: avoids unsolicited Superuser popups when running Non-Root mode.
+        val rootHint = SafeSuExecutor.hasSuBinaryHint()
 
         val issues = mutableListOf<String>()
-        if (temp != null && temp >= 44.0) issues += "CPU hot (${"%.1fC".format(temp)})"
-        if (load != null && load >= 3.5) issues += "High load (${"%.2f".format(load)})"
+        if (temp != null && temp >= 44.0) issues += "CPU hot (${"%.1fC".format(Locale.US, temp)})"
+        if (load != null && load >= 3.5) issues += "High load (${"%.2f".format(Locale.US, load)})"
         if (battery != null && battery < 20) issues += "Low battery ($battery%)"
         if (gov == "powersave") issues += "Powersave governor active"
 
         return LivePreCheck(
-            rootAvailable = root,
+            rootAvailable = rootHint,
             cpuTempC = temp,
             loadAvg1m = load,
             batteryPct = battery,

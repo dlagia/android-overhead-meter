@@ -10,6 +10,7 @@
 #include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
+#include <locale>
 #include <sstream>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -284,21 +285,29 @@ SampleStats bench_us(clockid_t clk, uint32_t warmup, uint32_t iters, Fn&& fn) {
     return compute_stats(samples);
 }
 
+void write_json_double(std::ostringstream& os, double v) {
+    if (std::isfinite(v)) {
+        os << v;
+    } else {
+        os << 0.0;
+    }
+}
+
 void write_stats_json(std::ostringstream& os, const SampleStats& s) {
     os << "{\"count\":" << s.count
-       << ",\"min\":" << s.min
-       << ",\"p25\":" << s.p25
-       << ",\"median\":" << s.median
-       << ",\"p75\":" << s.p75
-       << ",\"p95\":" << s.p95
-       << ",\"p99\":" << s.p99
-       << ",\"max\":" << s.max
-       << ",\"mean\":" << s.mean
-       << ",\"iqr\":" << s.iqr
-       << ",\"mad\":" << s.mad
-       << ",\"robust_sigma\":" << s.robust_sigma
-       << ",\"robust_cv_pct\":" << s.robust_cv_pct
-       << "}";
+       << ",\"min\":"; write_json_double(os, s.min);
+    os << ",\"p25\":"; write_json_double(os, s.p25);
+    os << ",\"median\":"; write_json_double(os, s.median);
+    os << ",\"p75\":"; write_json_double(os, s.p75);
+    os << ",\"p95\":"; write_json_double(os, s.p95);
+    os << ",\"p99\":"; write_json_double(os, s.p99);
+    os << ",\"max\":"; write_json_double(os, s.max);
+    os << ",\"mean\":"; write_json_double(os, s.mean);
+    os << ",\"iqr\":"; write_json_double(os, s.iqr);
+    os << ",\"mad\":"; write_json_double(os, s.mad);
+    os << ",\"robust_sigma\":"; write_json_double(os, s.robust_sigma);
+    os << ",\"robust_cv_pct\":"; write_json_double(os, s.robust_cv_pct);
+    os << "}";
 }
 
 }  // namespace
@@ -501,6 +510,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
 
 std::string probe_report_to_json(const ProbeReport& r) {
     std::ostringstream os;
+    os.imbue(std::locale::classic());
     os.precision(6);
     os << "{";
     os << "\"timestamp_ms\":" << r.timestamp_ms << ",";
@@ -519,13 +529,13 @@ std::string probe_report_to_json(const ProbeReport& r) {
     os << "\"raw_sys_getpid_ns\":"; write_stats_json(os, r.raw_sys_getpid_ns); os << ",";
     os << "\"libc_faccessat_ns\":"; write_stats_json(os, r.libc_faccessat_ns); os << ",";
     os << "\"raw_sys_faccessat_ns\":"; write_stats_json(os, r.raw_sys_faccessat_ns); os << ",";
-    os << "\"getpid_wrapper_ratio\":" << r.getpid_wrapper_ratio << ",";
-    os << "\"faccessat_wrapper_ratio\":" << r.faccessat_wrapper_ratio << ",";
+    os << "\"getpid_wrapper_ratio\":"; write_json_double(os, r.getpid_wrapper_ratio); os << ",";
+    os << "\"faccessat_wrapper_ratio\":"; write_json_double(os, r.faccessat_wrapper_ratio); os << ",";
     os << "\"rusage_user_us\":" << r.rusage_user_us << ",";
     os << "\"rusage_sys_us\":" << r.rusage_sys_us << ",";
     os << "\"rusage_nvcsw\":" << r.rusage_nvcsw << ",";
     os << "\"rusage_nivcsw\":" << r.rusage_nivcsw << ",";
-    os << "\"kernel_cpu_ratio\":" << r.kernel_cpu_ratio << ",";
+    os << "\"kernel_cpu_ratio\":"; write_json_double(os, r.kernel_cpu_ratio); os << ",";
     os << "\"maps_audit\":{"
        << "\"ok\":" << (r.maps_audit.ok ? "true" : "false") << ","
        << "\"total_vmas\":" << r.maps_audit.total_vmas << ","

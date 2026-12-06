@@ -12,6 +12,7 @@ import io.github.dlagia.aom.model.MultiModuleReport
 import io.github.dlagia.aom.model.OverheadSeverity
 import io.github.dlagia.aom.model.SampleStats
 import io.github.dlagia.aom.model.Significance
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -191,7 +192,7 @@ object StatsEngine {
             out += DiagnosisFinding(
                 domain = "Kernel VFS / SuSFS / OverlayFS",
                 severity = sev,
-                summary = "VFS stat(probe)=${"%+.1f%%".format(susPct)}, getdents64=${"%+.1f%%".format(dentsPct)}. " +
+                summary = "VFS stat(probe)=${"%+.1f%%".format(Locale.US, susPct)}, getdents64=${"%+.1f%%".format(Locale.US, dentsPct)}. " +
                     if (sev == OverheadSeverity.HIGH) {
                         "Above normal range; check excessive sus_path entries or stacked OverlayFS mounts."
                     } else {
@@ -207,7 +208,7 @@ object StatsEngine {
             out += DiagnosisFinding(
                 domain = "Userspace PLT / Libc Hook",
                 severity = sev,
-                summary = "libc/raw faccessat ratio increased ${"%+.1f%%".format(pltPct)}, indicating userspace PLT/inline hooking on Bionic symbols."
+                summary = "libc/raw faccessat ratio increased ${"%+.1f%%".format(Locale.US, pltPct)}, indicating userspace PLT/inline hooking on Bionic symbols."
             )
         }
 
@@ -220,7 +221,7 @@ object StatsEngine {
             out += DiagnosisFinding(
                 domain = "ART / LSPosed / Binder Hooks",
                 severity = sev,
-                summary = "Binder=${"%+.1f%%".format(binderPct)}, ART Reflect=${"%+.1f%%".format(artPct)}, JNI=${"%+.1f%%".format(jniPct)}. " +
+                summary = "Binder=${"%+.1f%%".format(Locale.US, binderPct)}, ART Reflect=${"%+.1f%%".format(Locale.US, artPct)}, JNI=${"%+.1f%%".format(Locale.US, jniPct)}. " +
                     if (sev == OverheadSeverity.HIGH) {
                         "High hook latency; audit LSPosed modules scoped to system_server or target apps."
                     } else {
@@ -239,7 +240,7 @@ object StatsEngine {
             out += DiagnosisFinding(
                 domain = "Memory Footprint (Zygote & Slab)",
                 severity = sev,
-                summary = "Zygote PSS ${"%+.1f MB".format(zygoteAbsMb)} (${"%+.1f%%".format(zygotePct)}), Kernel Slab ${"%+.1f MB".format(slabAbsMb)} (${"%+.1f%%".format(slabPct)})."
+                summary = "Zygote PSS ${"%+.1f MB".format(Locale.US, zygoteAbsMb)} (${"%+.1f%%".format(Locale.US, zygotePct)}), Kernel Slab ${"%+.1f MB".format(Locale.US, slabAbsMb)} (${"%+.1f%%".format(Locale.US, slabPct)})."
             )
         }
 
@@ -251,7 +252,7 @@ object StatsEngine {
             out += DiagnosisFinding(
                 domain = "Boot Blocking Stage (post-fs-data)",
                 severity = sev,
-                summary = "post-fs-data delayed by ${"%+.0f ms".format(postFsAbs)} (${"%+.1f%%".format(postFsPct)}). Move non-critical module setup to service.sh."
+                summary = "post-fs-data delayed by ${"%+.0f ms".format(Locale.US, postFsAbs)} (${"%+.1f%%".format(Locale.US, postFsPct)}). Move non-critical module setup to service.sh."
             )
         }
 
@@ -346,12 +347,12 @@ object StatsEngine {
         val tA = a.environment.cpuTempC
         val tB = b.environment.cpuTempC
         if (tA != null && tB != null && abs(tA - tB) >= 6.0) {
-            w += "Large CPU temperature gap (${"%.1f".format(tA)}C vs ${"%.1f".format(tB)}C): thermal throttling may skew latency."
+            w += "Large CPU temperature gap (${"%.1f".format(Locale.US, tA)}C vs ${"%.1f".format(Locale.US, tB)}C): thermal throttling may skew latency."
         }
         val lA = a.environment.loadAvg1m
         val lB = b.environment.loadAvg1m
         if (lA != null && lB != null && abs(lA - lB) >= 2.0) {
-            w += "Background CPU load (1m loadavg) differs significantly (${"%.2f".format(lA)} vs ${"%.2f".format(lB)})."
+            w += "Background CPU load (1m loadavg) differs significantly (${"%.2f".format(Locale.US, lA)} vs ${"%.2f".format(Locale.US, lB)})."
         }
         if (a.openFdsBefore != a.openFdsAfter || b.openFdsBefore != b.openFdsAfter) {
             w += "Internal audit alert: open file descriptor count changed during a run."

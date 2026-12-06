@@ -1,12 +1,14 @@
 package io.github.dlagia.aom.ui
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -79,6 +81,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private class CreateTypedDocumentContract : ActivityResultContract<ExportFormat, Uri?>() {
+    override fun createIntent(context: Context, input: ExportFormat): Intent {
+        return Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = input.mimeType
+            putExtra(Intent.EXTRA_TITLE, LogExporter.suggestedFileName(input))
+        }
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
+        return if (resultCode == Activity.RESULT_OK) intent?.data else null
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -98,9 +114,9 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
     var pendingFormat by rememberSaveable { mutableStateOf(ExportFormat.FULL_ZIP) }
     val context = LocalContext.current
 
-    // Storage Access Framework (API 26-35, zero runtime storage permissions required)
+    // Storage Access Framework with exact MIME type per format (API 26-35, zero storage permissions)
     val saveDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("*/*")
+        contract = CreateTypedDocumentContract()
     ) { uri: Uri? ->
         if (uri != null) {
             vm.writeExportToUri(uri, pendingFormat)
@@ -109,7 +125,7 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
 
     fun requestSaveToStorage(format: ExportFormat) {
         pendingFormat = format
-        saveDocumentLauncher.launch(LogExporter.suggestedFileName(format))
+        saveDocumentLauncher.launch(format)
     }
 
     fun shareFile(file: File, mime: String) {
@@ -245,7 +261,7 @@ private fun MeasureTab(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "Root: ${if (pre.rootAvailable) "Yes" else "No"} | Temp: ${pre.cpuTempC?.let { "%.1fC".format(it) } ?: "N/A"} | Load1m: ${pre.loadAvg1m?.let { "%.2f".format(it) } ?: "N/A"} | Gov: ${pre.cpuGovernor ?: "N/A"} | Bat: ${pre.batteryPct?.let { "$it%" } ?: "N/A"}",
+                                "su binary: ${if (pre.rootAvailable) "Found" else "None"} | Temp: ${pre.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | Load1m: ${pre.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | Gov: ${pre.cpuGovernor ?: "N/A"} | Bat: ${pre.batteryPct?.let { "$it%" } ?: "N/A"}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace
                             )
@@ -328,7 +344,7 @@ private fun MeasureTab(
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Export Logs to Device Storage", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         Text(
-                            "Saves directly to any folder (Downloads/Documents) via Android Storage Access Framework — zero storage permissions required.",
+                            "Saves directly to any folder (Downloads/Documents) via Android Storage Access Framework - zero storage permissions required.",
                             style = MaterialTheme.typography.bodySmall
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -471,7 +487,7 @@ private fun SnapshotEnvironmentCard(snap: BenchmarkSnapshot, onExportJson: () ->
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Environment Audit — ${snap.label}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("Environment Audit - ${snap.label}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 TextButton(onClick = onExportJson) { Text("JSON") }
             }
             Text("Device: ${e.manufacturer} ${e.deviceModel} | Android ${e.androidVersion} (API ${e.apiLevel}) | ${e.abi}", style = MaterialTheme.typography.bodySmall)
@@ -728,7 +744,7 @@ private fun ReferenceTab(onOpenUrl: (String) -> Unit) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Installation & Clean Uninstall", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("Install (Non-Root): Download AndroidOverheadMeter-release.apk -> verify SHA-256 -> install -> run NON ROOT ONLY.", style = MaterialTheme.typography.bodySmall)
-                    Text("Install (Root + Boot Collector): Grant su to io.github.dlagia.aom in Magisk/KSU/APatch -> optionally flash aom-collector-v1.2.0.zip -> reboot once.", style = MaterialTheme.typography.bodySmall)
+                    Text("Install (Root + Boot Collector): Grant su to io.github.dlagia.aom in Magisk/KSU/APatch -> optionally flash aom-collector-v1.2.1.zip -> reboot once.", style = MaterialTheme.typography.bodySmall)
                     Text("Clean Uninstall: 1) Uninstall APK (Android wipes /data/user/0/io.github.dlagia.aom automatically). 2) Remove aom_collector in root manager & reboot (uninstall.sh removes /data/adb/aom). 3) Delete any exported logs you saved in Downloads/Documents.", style = MaterialTheme.typography.bodySmall)
                 }
             }

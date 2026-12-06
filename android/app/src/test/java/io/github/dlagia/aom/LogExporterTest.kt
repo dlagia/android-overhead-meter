@@ -12,6 +12,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.FilterOutputStream
+import java.io.IOException
+import java.util.TimeZone
 import java.util.zip.ZipInputStream
 
 class LogExporterTest {
@@ -104,6 +107,48 @@ class LogExporterTest {
         assertTrue("diagnostic_report.log" in names)
         assertTrue("ab_comparison_report.md" in names)
         assertTrue("system_audit.txt" in names)
+    }
+
+    @Test
+    fun zipExportDoesNotDoubleCloseCallerStreamAndCsvUsesUtc() {
+        val a = sampleSnapshot("1", "Baseline", 1000.0)
+        val raw = ByteArrayOutputStream()
+        var closed = false
+        val strictStream = object : FilterOutputStream(raw) {
+            override fun flush() {
+                if (closed) throw IOException("Stream closed")
+                super.flush()
+            }
+
+            override fun close() {
+                closed = true
+                super.close()
+            }
+        }
+
+        strictStream.use { s ->
+            LogExporter.writeFullZipBundle(
+                output = s,
+                snapshots = listOf(a),
+                comparison = null,
+                multiModule = null,
+                rootAuditLog = null
+            )
+            // Must NOT throw IOException("Stream closed")
+            s.flush()
+        }
+        assertTrue(raw.size() > 0)
+
+        // Verify CSV timestamp uses UTC regardless of default JVM timezone
+        val origTz = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("GMT+7"))
+            val csv = LogExporter.buildMetricsCsv(listOf(sampleSnapshot("1", "UTC Check", 1000.0)))
+            // 1765000000000L == 2025-12-06T05:46:40Z
+            assertTrue(csv.contains("2025-12-06T05:46:40Z"))
+        } finally {
+            TimeZone.setDefault(origTz)
+        }
     }
 
     @Test

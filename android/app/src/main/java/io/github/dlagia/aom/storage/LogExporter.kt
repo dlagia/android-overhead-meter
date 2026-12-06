@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -61,7 +62,9 @@ object LogExporter {
         sb.appendLine(
             "snapshot_id,label,timestamp_iso,mode,device,android_api,kernel,root_manager,susfs_version,zygisk,enabled_modules,cpu_temp_c,governor,metric_key,metric_title,value,unit,p25,median,p75,p95,p99,mad,cv_pct,detail"
         )
-        val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
         for (s in snapshots) {
             val e = s.environment
             val tsIso = isoFmt.format(Date(s.timestampMs))
@@ -110,7 +113,7 @@ object LogExporter {
         val sb = StringBuilder()
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US)
         sb.appendLine("========================================================================")
-        sb.appendLine("ANDROID OVERHEAD METER — DIAGNOSTIC LOG")
+        sb.appendLine("ANDROID OVERHEAD METER - DIAGNOSTIC LOG")
         sb.appendLine("Exported: ${fmt.format(Date())}")
         sb.appendLine("Snapshots included: ${snapshots.size}")
         sb.appendLine("========================================================================")
@@ -163,7 +166,7 @@ object LogExporter {
 
     fun buildComparisonMarkdownText(report: ComparisonReport): String {
         val sb = StringBuilder()
-        sb.appendLine("# Android Overhead Meter — A/B Comparison Report")
+        sb.appendLine("# Android Overhead Meter - A/B Comparison Report")
         sb.appendLine()
         sb.appendLine("- **Baseline (A)**: ${report.baseline.label} (`${report.baseline.environment.rootManager}`, SuSFS: `${report.baseline.environment.susfsVersion}`, Zygisk: `${report.baseline.environment.zygiskEngine}`, Enabled modules: `${report.baseline.environment.enabledModuleCount}`)")
         sb.appendLine("- **Target (B)**: ${report.target.label} (`${report.target.environment.rootManager}`, SuSFS: `${report.target.environment.susfsVersion}`, Zygisk: `${report.target.environment.zygiskEngine}`, Enabled modules: `${report.target.environment.enabledModuleCount}`)")
@@ -203,7 +206,7 @@ object LogExporter {
 
     fun buildMultiModuleMarkdownText(report: MultiModuleReport): String {
         val sb = StringBuilder()
-        sb.appendLine("# Android Overhead Meter — Multi-Module Interaction Report")
+        sb.appendLine("# Android Overhead Meter - Multi-Module Interaction Report")
         sb.appendLine()
         sb.appendLine("- **Baseline**: ${report.baseline.label}")
         sb.appendLine("- **Single Modules**: ${report.singles.joinToString { it.label }}")
@@ -234,7 +237,9 @@ object LogExporter {
         sb.appendLine("--- /proc/self/mountinfo (first 60 lines) ---")
         sb.appendLine(
             runCatching {
-                java.io.File("/proc/self/mountinfo").readLines().take(60).joinToString("\n")
+                java.io.File("/proc/self/mountinfo").bufferedReader().use { reader ->
+                    reader.lineSequence().take(60).joinToString("\n")
+                }
             }.getOrDefault("unavailable")
         )
 
@@ -271,7 +276,7 @@ object LogExporter {
 
     /**
      * Streams a complete ZIP diagnostics bundle directly into the destination OutputStream
-     * (zero temporary files left on disk, zero FD leaks).
+     * without closing the caller's stream (caller owns stream lifecycle via `use {}`).
      */
     fun writeFullZipBundle(
         output: OutputStream,
@@ -280,29 +285,30 @@ object LogExporter {
         multiModule: MultiModuleReport?,
         rootAuditLog: String?
     ) {
-        ZipOutputStream(output).use { zos ->
-            fun addTextEntry(name: String, text: String) {
-                zos.putNextEntry(ZipEntry(name))
-                zos.write(text.toByteArray(StandardCharsets.UTF_8))
-                zos.closeEntry()
-            }
-
-            addTextEntry("all_snapshots.json", buildAllSnapshotsJson(snapshots))
-            addTextEntry("metrics_summary.csv", buildMetricsCsv(snapshots))
-            addTextEntry(
-                "diagnostic_report.log",
-                buildDiagnosticLog(snapshots, comparison, multiModule, rootAuditLog)
-            )
-            if (comparison != null) {
-                addTextEntry("ab_comparison_report.md", buildComparisonMarkdownText(comparison))
-            }
-            if (multiModule != null) {
-                addTextEntry("multimodule_interaction_report.md", buildMultiModuleMarkdownText(multiModule))
-            }
-            if (!rootAuditLog.isNullOrBlank()) {
-                addTextEntry("system_audit.txt", rootAuditLog)
-            }
+        val zos = ZipOutputStream(output)
+        fun addTextEntry(name: String, text: String) {
+            zos.putNextEntry(ZipEntry(name))
+            zos.write(text.toByteArray(StandardCharsets.UTF_8))
+            zos.closeEntry()
         }
+
+        addTextEntry("all_snapshots.json", buildAllSnapshotsJson(snapshots))
+        addTextEntry("metrics_summary.csv", buildMetricsCsv(snapshots))
+        addTextEntry(
+            "diagnostic_report.log",
+            buildDiagnosticLog(snapshots, comparison, multiModule, rootAuditLog)
+        )
+        if (comparison != null) {
+            addTextEntry("ab_comparison_report.md", buildComparisonMarkdownText(comparison))
+        }
+        if (multiModule != null) {
+            addTextEntry("multimodule_interaction_report.md", buildMultiModuleMarkdownText(multiModule))
+        }
+        if (!rootAuditLog.isNullOrBlank()) {
+            addTextEntry("system_audit.txt", rootAuditLog)
+        }
+        zos.finish()
+        zos.flush()
     }
 
     internal fun escapeCsv(raw: String): String {

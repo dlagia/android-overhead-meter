@@ -21,7 +21,7 @@ class SnapshotStore(context: Context) {
     private val exportsDir = File(appContext.filesDir, "exports").apply { mkdirs() }
 
     fun save(snapshot: BenchmarkSnapshot) {
-        val safeId = snapshot.id.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        val safeId = sanitizeId(snapshot.id)
         val target = File(snapshotsDir, "$safeId.json")
         val tmp = File(snapshotsDir, "$safeId.json.tmp")
         tmp.writeText(toJson(snapshot).toString(2))
@@ -40,7 +40,7 @@ class SnapshotStore(context: Context) {
     }
 
     fun delete(id: String) {
-        val safeId = id.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        val safeId = sanitizeId(id)
         File(snapshotsDir, "$safeId.json").delete()
     }
 
@@ -48,6 +48,7 @@ class SnapshotStore(context: Context) {
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(exportsDir, "aom-snapshot-$ts.json")
         file.writeText(toJson(snapshot).toString(2))
+        pruneOldExports(keepLatest = 5)
         return file
     }
 
@@ -55,6 +56,7 @@ class SnapshotStore(context: Context) {
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(exportsDir, "aom-compare-$ts.md")
         file.writeText(LogExporter.buildComparisonMarkdownText(report))
+        pruneOldExports(keepLatest = 5)
         return file
     }
 
@@ -62,7 +64,20 @@ class SnapshotStore(context: Context) {
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(exportsDir, "aom-multimodule-$ts.md")
         file.writeText(LogExporter.buildMultiModuleMarkdownText(report))
+        pruneOldExports(keepLatest = 5)
         return file
+    }
+
+    private fun sanitizeId(raw: String): String {
+        return raw.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "snap_${System.currentTimeMillis()}" }
+    }
+
+    private fun pruneOldExports(keepLatest: Int) {
+        val files = exportsDir.listFiles { f -> f.isFile } ?: return
+        if (files.size <= keepLatest) return
+        files.sortedByDescending { it.lastModified() }
+            .drop(keepLatest)
+            .forEach { runCatching { it.delete() } }
     }
 
     companion object {

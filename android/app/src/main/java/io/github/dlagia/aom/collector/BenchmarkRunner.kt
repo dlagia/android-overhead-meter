@@ -8,8 +8,10 @@ import io.github.dlagia.aom.model.RunMode
 import io.github.dlagia.aom.nativebridge.NativeProbe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.UUID
 
 class BenchmarkRunner(private val context: Context) {
@@ -46,19 +48,19 @@ class BenchmarkRunner(private val context: Context) {
             key = "vfs_stat_existing_ns",
             value = nativeRes.statExistingNs.median,
             stats = nativeRes.statExistingNs,
-            detail = "clock=${nativeRes.clockSource}, p95=${"%.0f".format(nativeRes.statExistingNs.p95)} ns"
+            detail = "clock=${nativeRes.clockSource}, p95=${"%.0f".format(Locale.US, nativeRes.statExistingNs.p95)} ns"
         )
         metrics["vfs_stat_sus_paths_ns"] = MetricMeasurement(
             key = "vfs_stat_sus_paths_ns",
             value = nativeRes.statSusPathsNs.median,
             stats = nativeRes.statSusPathsNs,
-            detail = "UID=${nativeRes.uid}, p95=${"%.0f".format(nativeRes.statSusPathsNs.p95)} ns"
+            detail = "UID=${nativeRes.uid}, p95=${"%.0f".format(Locale.US, nativeRes.statSusPathsNs.p95)} ns"
         )
         metrics["vfs_open_close_ns"] = MetricMeasurement(
             key = "vfs_open_close_ns",
             value = nativeRes.openCloseExistingNs.median,
             stats = nativeRes.openCloseExistingNs,
-            detail = "RAII UniqueFd, p95=${"%.0f".format(nativeRes.openCloseExistingNs.p95)} ns"
+            detail = "RAII UniqueFd, p95=${"%.0f".format(Locale.US, nativeRes.openCloseExistingNs.p95)} ns"
         )
         metrics["vfs_getdents64_ns"] = MetricMeasurement(
             key = "vfs_getdents64_ns",
@@ -81,7 +83,7 @@ class BenchmarkRunner(private val context: Context) {
         metrics["hook_plt_faccessat_ratio"] = MetricMeasurement(
             key = "hook_plt_faccessat_ratio",
             value = nativeRes.faccessatWrapperRatio,
-            detail = "libc=${"%.0f".format(nativeRes.libcFaccessatNs.median)}ns / raw=${"%.0f".format(nativeRes.rawSysFaccessatNs.median)}ns"
+            detail = "libc=${"%.0f".format(Locale.US, nativeRes.libcFaccessatNs.median)}ns / raw=${"%.0f".format(Locale.US, nativeRes.rawSysFaccessatNs.median)}ns"
         )
         metrics["mem_self_pss_kb"] = MetricMeasurement(
             key = "mem_self_pss_kb",
@@ -121,7 +123,7 @@ class BenchmarkRunner(private val context: Context) {
             key = "hook_jni_noop_ns",
             value = jniStats.median,
             stats = jniStats,
-            detail = "p95=${"%.1f".format(jniStats.p95)} ns"
+            detail = "p95=${"%.1f".format(Locale.US, jniStats.p95)} ns"
         )
 
         val reflectStats = NativeProbe.benchmarkArtReflectionNs()
@@ -129,7 +131,7 @@ class BenchmarkRunner(private val context: Context) {
             key = "hook_art_reflect_ns",
             value = reflectStats.median,
             stats = reflectStats,
-            detail = "p95=${"%.1f".format(reflectStats.p95)} ns"
+            detail = "p95=${"%.1f".format(Locale.US, reflectStats.p95)} ns"
         )
 
         val binderStats = NativeProbe.benchmarkBinderPackageManagerUs(context)
@@ -137,7 +139,7 @@ class BenchmarkRunner(private val context: Context) {
             key = "hook_binder_ipc_us",
             value = binderStats.median,
             stats = binderStats,
-            detail = "getPackageInfo(self), p95=${"%.1f".format(binderStats.p95)} us"
+            detail = "getPackageInfo(self), p95=${"%.1f".format(Locale.US, binderStats.p95)} us"
         )
 
         // 3. Environment & Root System/Kernel/Zygote/Boot Audit
@@ -151,10 +153,10 @@ class BenchmarkRunner(private val context: Context) {
         )
 
         if (env.cpuTempC != null && env.cpuTempC >= 45.0) {
-            warnings += "Elevated CPU temperature (${"%.1f".format(env.cpuTempC)}C). Results may reflect thermal throttling."
+            warnings += "Elevated CPU temperature (${"%.1f".format(Locale.US, env.cpuTempC)}C). Results may reflect thermal throttling."
         }
         if (env.loadAvg1m != null && env.loadAvg1m >= 4.0) {
-            warnings += "Elevated 1m load average (${"%.2f".format(env.loadAvg1m)}). Let the device idle before comparing."
+            warnings += "Elevated 1m load average (${"%.2f".format(Locale.US, env.loadAvg1m)}). Let the device idle before comparing."
         }
 
         if (useRoot) {
@@ -264,7 +266,7 @@ class BenchmarkRunner(private val context: Context) {
                     metrics["boot_completed_ms"] = MetricMeasurement(
                         key = "boot_completed_ms",
                         value = boot.bootCompletedMs,
-                        detail = "Source: aom-collector (boot-completed.sh), service=${boot.serviceMs?.let { "%.0f ms".format(it) } ?: "N/A"}"
+                        detail = "Source: aom-collector (boot-completed.sh), service=${boot.serviceMs?.let { "%.0f ms".format(Locale.US, it) } ?: "N/A"}"
                     )
                     gotBootCompleted = true
                 }
@@ -283,7 +285,7 @@ class BenchmarkRunner(private val context: Context) {
         }
     }
 
-    private fun collectColdStartMetric(
+    private suspend fun collectColdStartMetric(
         component: String,
         metrics: MutableMap<String, MetricMeasurement>,
         warnings: MutableList<String>
@@ -299,8 +301,10 @@ class BenchmarkRunner(private val context: Context) {
         }
         val times = mutableListOf<Double>()
         repeat(3) {
+            currentCoroutineContext().ensureActive()
             SafeSuExecutor.runSu("am force-stop $pkg", 4000L)
-            Thread.sleep(600L)
+            delay(600L)
+            currentCoroutineContext().ensureActive()
             val startRes = SafeSuExecutor.runSu("am start -W -n $component", 10000L)
             if (startRes.ok) {
                 val ms = ProcParsers.parseAmStartTotalTimeMs(startRes.stdout)
@@ -313,7 +317,7 @@ class BenchmarkRunner(private val context: Context) {
                 key = "cold_start_ms",
                 value = stats.median,
                 stats = stats,
-                detail = "target=$component, runs=${times.size}, min=${"%.0f".format(stats.min)}ms, max=${"%.0f".format(stats.max)}ms"
+                detail = "target=$component, runs=${times.size}, min=${"%.0f".format(Locale.US, stats.min)}ms, max=${"%.0f".format(Locale.US, stats.max)}ms"
             )
         } else {
             warnings += "Cold-start benchmark failed for $component."

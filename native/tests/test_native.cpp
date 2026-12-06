@@ -105,6 +105,16 @@ void test_probe_and_zero_fd_leak() {
     expect_true(!json.empty() && json.front() == '{' && json.back() == '}', "valid JSON envelope");
     expect_true(json.find("\"stat_sus_paths_ns\"") != std::string::npos, "JSON includes sus_paths");
     expect_true(json.find("\"rusage_nivcsw\"") != std::string::npos, "JSON includes context switches");
+
+    // Non-finite doubles must serialize as 0 rather than NaN/inf invalid JSON tokens.
+    aom::ProbeReport bad_report;
+    bad_report.getpid_wrapper_ratio = std::numeric_limits<double>::quiet_NaN();
+    bad_report.kernel_cpu_ratio = std::numeric_limits<double>::infinity();
+    const std::string bad_json = aom::probe_report_to_json(bad_report);
+    expect_true(bad_json.find("nan") == std::string::npos && bad_json.find("NaN") == std::string::npos,
+                "JSON sanitizes NaN");
+    expect_true(bad_json.find("inf") == std::string::npos && bad_json.find("Inf") == std::string::npos,
+                "JSON sanitizes Inf");
 }
 
 }  // namespace
