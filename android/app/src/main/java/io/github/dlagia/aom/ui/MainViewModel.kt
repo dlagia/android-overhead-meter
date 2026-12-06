@@ -4,9 +4,11 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.dlagia.aom.collector.BenchmarkRunner
+import io.github.dlagia.aom.collector.EnvironmentAudit
 import io.github.dlagia.aom.math.StatsEngine
 import io.github.dlagia.aom.model.BenchmarkSnapshot
 import io.github.dlagia.aom.model.ComparisonReport
+import io.github.dlagia.aom.model.LivePreCheck
 import io.github.dlagia.aom.model.MultiModuleReport
 import io.github.dlagia.aom.model.RunMode
 import io.github.dlagia.aom.storage.SnapshotStore
@@ -24,7 +26,8 @@ import java.io.File
 data class UiState(
     val isRunning: Boolean = false,
     val progress: Float = 0f,
-    val statusText: String = "Siap mengukur overhead (Non-Root / Root / SuSFS / Zygisk / Hook).",
+    val statusText: String = "Ready to measure Non-Root, Root, SuSFS, Zygisk, and Hook overhead.",
+    val preCheck: LivePreCheck? = null,
     val snapshots: List<BenchmarkSnapshot> = emptyList(),
     val latestSnapshot: BenchmarkSnapshot? = null,
     val selectedMode: RunMode = RunMode.AUTO,
@@ -56,8 +59,9 @@ data class UiState(
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val runner = BenchmarkRunner(application.applicationContext)
-    private val store = SnapshotStore(application.applicationContext)
+    private val appContext = application.applicationContext
+    private val runner = BenchmarkRunner(appContext)
+    private val store = SnapshotStore(appContext)
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -66,6 +70,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         reloadSnapshots()
+        refreshPreCheck()
+    }
+
+    fun refreshPreCheck() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val check = EnvironmentAudit.runLivePreCheck(appContext)
+            _uiState.update { it.copy(preCheck = check) }
+        }
     }
 
     fun setMode(mode: RunMode) {
@@ -117,7 +129,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         activeJob = viewModelScope.launch {
             _uiState.update {
-                it.copy(isRunning = true, progress = 0.02f, statusText = "Memulai benchmark...", lastError = null)
+                it.copy(isRunning = true, progress = 0.02f, statusText = "Starting benchmark...", lastError = null)
             }
             try {
                 val snap = runner.run(
@@ -133,7 +145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(
                         isRunning = false,
                         progress = 1f,
-                        statusText = "Snapshot '${snap.label}' tersimpan (${snap.metrics.size} metrik).",
+                        statusText = "Saved snapshot '${snap.label}' (${snap.metrics.size} metrics).",
                         snapshots = all,
                         latestSnapshot = snap,
                         labelInput = "",
@@ -141,16 +153,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         compareTargetId = snap.id
                     )
                 }
+                refreshPreCheck()
             } catch (_: CancellationException) {
                 _uiState.update {
-                    it.copy(isRunning = false, progress = 0f, statusText = "Benchmark dibatalkan pengguna.")
+                    it.copy(isRunning = false, progress = 0f, statusText = "Benchmark cancelled.")
                 }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         isRunning = false,
                         progress = 0f,
-                        statusText = "Gagal menjalankan benchmark.",
+                        statusText = "Benchmark failed.",
                         lastError = e.message ?: "Unknown error"
                     )
                 }
@@ -178,6 +191,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     multiCombinedId = if (state.multiCombinedId == id) null else state.multiCombinedId
                 )
             }
+        }
+    }
+
+    fun exportSnapshotJson(snapshot: BenchmarkSnapshot, onReady: (File) -> Unit) {
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) { store.exportSnapshotJson(snapshot) }
+            onReady(file)
         }
     }
 

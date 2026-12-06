@@ -7,14 +7,15 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Process
 import io.github.dlagia.aom.model.EnvironmentInfo
+import io.github.dlagia.aom.model.LivePreCheck
 import java.io.File
 
 data class RootAuditExtras(
     val rootManager: String = "None / Non-Root",
-    val susfsStatus: String = "Tidak diperiksa (Non-Root)",
+    val susfsStatus: String = "Not checked (Non-Root)",
     val susfsVersion: String = "N/A",
-    val zygiskEngine: String = "Tidak diperiksa (Non-Root)",
-    val lsposedStatus: String = "Tidak diperiksa (Non-Root)",
+    val zygiskEngine: String = "Not checked (Non-Root)",
+    val lsposedStatus: String = "Not checked (Non-Root)",
     val moduleCount: Int = 0,
     val enabledModuleCount: Int = 0,
     val zygiskModuleCount: Int = 0,
@@ -36,8 +37,20 @@ object EnvironmentAudit {
         }.getOrNull()
     }
 
+    fun readCpuGovernor(useRoot: Boolean): String? {
+        val unpriv = runCatching {
+            File("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").readText().trim()
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (unpriv != null) return unpriv
+        if (!useRoot) return null
+        val res = SafeSuExecutor.runSu(
+            "cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null",
+            2500L
+        )
+        return if (res.ok) res.stdout.trim().takeIf { it.isNotBlank() } else null
+    }
+
     fun readCpuTempC(useRoot: Boolean): Double? {
-        // Try unprivileged sysfs first; fallback to root if SELinux blocks /sys/class/thermal.
         for (idx in 0..12) {
             val typeFile = File("/sys/class/thermal/thermal_zone$idx/type")
             val tempFile = File("/sys/class/thermal/thermal_zone$idx/temp")
@@ -72,8 +85,35 @@ object EnvironmentAudit {
         }.getOrNull()
     }
 
+    fun runLivePreCheck(context: Context): LivePreCheck {
+        val temp = readCpuTempC(useRoot = false)
+        val load = readLoadAvg1m()
+        val battery = readBatteryPct(context)
+        val gov = readCpuGovernor(useRoot = false)
+        val root = SafeSuExecutor.isRootAvailable(2000L)
+
+        val issues = mutableListOf<String>()
+        if (temp != null && temp >= 44.0) issues += "CPU hot (${"%.1fC".format(temp)})"
+        if (load != null && load >= 3.5) issues += "High load (${"%.2f".format(load)})"
+        if (battery != null && battery < 20) issues += "Low battery ($battery%)"
+        if (gov == "powersave") issues += "Powersave governor active"
+
+        return LivePreCheck(
+            rootAvailable = root,
+            cpuTempC = temp,
+            loadAvg1m = load,
+            batteryPct = battery,
+            cpuGovernor = gov,
+            readyForBenchmark = issues.isEmpty(),
+            advice = if (issues.isEmpty()) {
+                "Device state is stable for accurate A/B benchmarking."
+            } else {
+                "Wait before measuring: ${issues.joinToString(" | ")}."
+            }
+        )
+    }
+
     fun collectRootAudit(): RootAuditExtras {
-        // Single read-only root shell probe to minimize overhead and su invocation count.
         val script = """
             RM="Unknown"
             if [ -x /data/adb/ksud ] || [ -d /data/adb/ksu ]; then
@@ -158,7 +198,7 @@ object EnvironmentAudit {
         val susVer = kv["SUS"] ?: "none"
         return RootAuditExtras(
             rootManager = kv["RM"] ?: "Unknown",
-            susfsStatus = if (susVer == "none") "Tidak terdeteksi" else "Aktif / Terdeteksi",
+            susfsStatus = if (susVer == "none") "Not detected" else "Active / Detected",
             susfsVersion = susVer,
             zygiskEngine = kv["ZYG"] ?: "None",
             lsposedStatus = kv["LSP"] ?: "None",
@@ -200,6 +240,7 @@ object EnvironmentAudit {
             cpuTempC = readCpuTempC(rootUsed),
             loadAvg1m = readLoadAvg1m(),
             batteryPct = readBatteryPct(context),
+            cpuGovernor = readCpuGovernor(rootUsed),
             hookMarkersInSelfMaps = hookMarkers
         )
     }

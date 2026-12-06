@@ -1,90 +1,84 @@
-# Panduan Penggunaan (Step-by-Step SOP)
+# Usage Guide (Standard Operating Procedures)
 
-Agar hasil pengukuran overhead akurat, dapat direproduksi, dan bebas bias thermal/background, ikuti prosedur berikut.
-
----
-
-## Persiapan Umum Sebelum Setiap Pengukuran (Wajib untuk A/B Akurat)
-
-1. Biarkan ponsel **idle 2–3 menit** setelah boot selesai (tunggu indexing media & DexOpt selesai).
-2. Pastikan suhu baterai/CPU stabil (**< 42°C**) dan tidak sedang *fast charging*.
-3. Tutup aplikasi berat di background (atau aktifkan Airplane Mode bila ingin noise seminimal mungkin).
-4. Pastikan baterai > 25% (hindari Battery Saver yang menurunkan clock CPU).
-5. Ulangi kondisi yang **sama persis** untuk Snapshot A (Baseline) dan Snapshot B (Target).
+Follow these procedures to obtain clean, reproducible, low-noise overhead measurements.
 
 ---
 
-## Skenario 1: Mode Non-Root (Stock Baseline / Perangkat Belum Root)
+## Pre-Run Checklist (Required for Valid A/B Results)
 
-1. Instal `AndroidOverheadMeter-release.apk`.
-2. Buka tab **Ukur**, pilih mode **`NON ROOT ONLY`**.
-3. Isi label (misalnya `Stock Baseline`).
-4. Tekan **Mulai Pengukuran** dan tunggu hingga selesai (~5–10 detik).
-5. Metrik yang terukur: seluruh VFS (`stat`, `openat+close`, `getdents64`), procfs (`maps`, `mountinfo`), ART/JNI/Reflection/Binder IPC, PLT/libc vs raw syscall ratio, App PSS, VMA count, dan Kernel CPU `stime%`.
-
----
-
-## Skenario 2: Mengukur Overhead Root + Modul Tunggal (Single Module)
-
-1. *(Opsional namun disarankan untuk boot timing)* Flash `aom-collector-v1.0.0.zip` di Magisk / KernelSU / APatch. Modul ini **tanpa daemon & tanpa mount**, sehingga tidak menambah overhead.
-2. **Ambil Snapshot Baseline (A)**:
-   - Nonaktifkan modul target (sisakan `aom_collector` saja jika dipasang), lalu reboot.
-   - Tunggu 2–3 menit idle, buka AOM, pilih mode **`AUTO`** atau **`ROOT FULL`**, beri label `Baseline 0 Modul`, tekan **Mulai Pengukuran**.
-3. **Ambil Snapshot Target (B)**:
-   - Aktifkan modul target, reboot, tunggu 2–3 menit idle pada suhu setara.
-   - Jalankan pengukuran dengan mode yang sama, beri label `Modul X`.
-4. Buka tab **A/B Delta**, pilih **Baseline (A)** = `Baseline 0 Modul` dan **Target (B)** = `Modul X`.
-5. Periksa kolom **Status (`SIGNIFICANT` / `MARGINAL` / `NOISE`)** dan **Peringatan Validitas**, lalu tekan **Export MD** untuk menyimpan laporan.
+1. Wait **2–3 minutes** after reboot so media indexing, DexOpt, and boot broadcasts settle.
+2. Check the **Stability Pre-Check** banner at the top of the **Measure** tab:
+   - Status shows **`READY`**
+   - CPU temperature `< 42°C` (disconnect fast charging)
+   - 1-minute load average `< 2.5`
+   - Battery `> 25%` (Battery Saver off)
+   - Same CPU governor between Baseline A and Target B (e.g., `schedutil`)
+3. Keep conditions identical between Baseline A and Target B.
 
 ---
 
-## Skenario 3: Mengukur Overhead SuSFS
+## Scenario 1: Non-Root Stock Baseline
 
-Ada **dua lapis** overhead SuSFS yang bisa diukur:
-
-### A. Overhead Aturan/Runtime SuSFS (Satu Kernel yang Sama)
-- **Snapshot A**: Kernel dengan SuSFS tetapi aturan `sus_path`/`sus_mount`/`sus_kstat`/`sus_maps` minimal/kosong.
-- **Snapshot B**: Kernel yang sama dengan seluruh aturan SuSFS aktif penuh (misalnya via modul `susfs4ksu`).
-- Perhatikan terutama metrik:
-  - `VFS stat() SuSFS/Hide Probe Paths` (dijalankan dari App UID non-root agar filter SuSFS benar-benar aktif!)
-  - `VFS getdents64() Directory Scan`
-  - `Read /proc/self/mountinfo` & `Read /proc/self/maps`
-  - `Kernel CPU Ratio (stime%)` & `Kernel Slab Memory`
-  - `Module Phase: post-fs-data` (waktu eksekusi skrip konfigurasi `ksu_susfs`).
-
-### B. Overhead Inline-Hook Kernel SuSFS (A/B Dua Kernel)
-- Build 2 boot image dari **commit sumber kernel yang identik**:
-  1. `Kernel Plain KSU` (tanpa patch SuSFS) -> flash, reboot, idle 2–3 menit, ambil **Snapshot A**.
-  2. `Kernel KSU + SuSFS` (dengan patch SuSFS) -> flash, reboot, idle 2–3 menit, ambil **Snapshot B**.
-- Bandingkan di tab **A/B Delta** (peringatan perbedaan nama kernel pada skenario ini wajar dan memang tujuan eksperimen).
+1. Install `AndroidOverheadMeter-release.apk`.
+2. Open the **Measure** tab and select **`NON ROOT ONLY`**.
+3. Enter a label (e.g., `Stock Baseline`) and tap **Run Benchmark** (~5–10 seconds).
+4. Tap any metric row to inspect its formula, percentiles (`P25`/`P75`/`P99`/`MAD`/`CV%`), normal range, and primary source link.
 
 ---
 
-## Skenario 4: Mengukur Overhead Zygisk (ReZygisk / ZygiskNext / Magisk) & LSPosed
+## Scenario 2: Single Root Module Overhead
 
-1. **Snapshot A**: Zygisk nonaktif (tidak ada ReZygisk/ZygiskNext/LSPosed), reboot, idle, ukur.
-2. **Snapshot B**: Aktifkan Zygisk saja (mis. ReZygisk), reboot, idle, ukur -> selisih B - A = **overhead murni Zygisk**.
-3. **Snapshot C**: Aktifkan Zygisk + LSPosed (+ modul Xposed), reboot, idle, ukur -> selisih C - B = **overhead LSPosed + modul hook**.
-4. Metrik paling sensitif:
-   - `Zygote Total PSS` & `App Process PSS` & `App Process VMA Count`
-   - `system_server PSS` (khusus modul LSPosed yang meng-hook system framework)
-   - `ART <-> JNI Call Boundary`, `ART Reflection Dispatch`, `Binder IPC (PackageManager)`
-   - `PLT/libc vs Raw Syscall Ratio` & `App Cold-Start (am start -W)` (mode `ROOT FULL`).
-
----
-
-## Skenario 5: Analisis Interaksi Multi-Modul (Super-Linear vs Linear)
-
-Untuk membuktikan apakah 2+ modul saling berbenturan:
-1. Ambil **Snapshot Baseline** (0 modul).
-2. Ambil **Snapshot Modul A** (hanya A aktif), lalu **Snapshot Modul B** (hanya B aktif), dst.
-3. Ambil **Snapshot Gabungan** (A + B + ... aktif bersamaan).
-4. Buka tab **Multi-Modul**, pilih Baseline, centang ≥2 Modul Tunggal, dan pilih Gabungan.
-5. AOM otomatis menghitung $\Delta_{\text{interaction}} = \Delta_{\text{combined}} - \sum \Delta_i$ dan menandai metrik mana yang mengalami **`SUPER-LINEAR (Contention)`**.
+1. *(Optional, recommended for boot phase timing)* Flash `aom-collector-v1.1.0.zip` in Magisk / KernelSU / APatch. It has **0 background daemons, 0 mounts, and 0 Zygisk code**.
+2. **Capture Baseline (A)**:
+   - Disable the target module (leave only `aom_collector` enabled if installed), reboot, wait 2–3 minutes idle.
+   - Select **`AUTO`** (or **`ROOT FULL`** to include cold-start), label `Baseline 0 Mods`, tap **Run Benchmark**.
+3. **Capture Target (B)**:
+   - Enable the target module, reboot, wait 2–3 minutes idle at a similar temperature.
+   - Run with the exact same mode, label `Module X`.
+4. Open **A/B Delta**, pick **Baseline (A)** and **Target (B)**:
+   - Review the **Weighted Composite Overhead**, **Automated Bottleneck Diagnosis**, **Significance (`SIGNIFICANT` / `MARGINAL` / `NOISE`)**, and **Range check (`NORMAL` / `ELEVATED` / `HIGH`)**.
+   - Tap **Export MD** to share or archive a full Markdown report (or tap **JSON** on any snapshot for raw data).
 
 ---
 
-## Membersihkan / Uninstall Tanpa Sisa
+## Scenario 3: SuSFS Overhead (Two Levels)
 
-- Uninstall APK seperti biasa (seluruh snapshot tersimpan di direktori privat aplikasi dan terhapus otomatis oleh Android).
-- Jika memasang `aom-collector`, hapus dari Magisk/KernelSU/APatch lalu reboot — `uninstall.sh` akan menghapus `/data/adb/aom` secara bersih.
+### Level A: SuSFS Runtime & Rule-Set Overhead (Same Kernel)
+- **Snapshot A**: SuSFS kernel with minimal/empty `sus_path`, `sus_mount`, `sus_kstat`, `sus_maps` rules.
+- **Snapshot B**: Same kernel with full SuSFS rules active (e.g., via `susfs4ksu` module).
+- Focus metrics: `vfs_stat_sus_paths_ns`, `vfs_getdents64_ns`, `proc_mountinfo_read_us`, `proc_maps_read_us`, `cpu_kernel_ratio_pct`, `mem_kernel_slab_kb`, `boot_post_fs_data_ms`.
+
+### Level B: Compiled-In Kernel Inline-Hook Overhead (Dual-Kernel A/B)
+- Build two boot images from the **exact same kernel source commit**:
+  1. `Plain KSU` (no SuSFS patches) -> flash, reboot, idle, capture **Snapshot A**.
+  2. `KSU + SuSFS` (with SuSFS patches) -> flash, reboot, idle, capture **Snapshot B**.
+- Compare A vs B in **A/B Delta** (the kernel release warning is expected in this test; verify ROM, modules, governor, and temperature match).
+
+---
+
+## Scenario 4: Zygisk (ReZygisk / ZygiskNext / Magisk) & LSPosed Overhead
+
+1. **Snapshot A**: No Zygisk, no LSPosed -> reboot, idle, measure.
+2. **Snapshot B**: Enable Zygisk only -> reboot, idle, measure. `B - A` isolates **pure Zygisk overhead**.
+3. **Snapshot C**: Enable Zygisk + LSPosed (+ Xposed modules) -> reboot, idle, measure. `C - B` isolates **LSPosed & hook overhead**.
+4. Focus metrics: `mem_zygote_pss_kb`, `mem_system_server_pss_kb`, `mem_self_pss_kb`, `mem_self_vmas`, `hook_jni_noop_ns`, `hook_art_reflect_ns`, `hook_binder_ipc_us`, `hook_plt_faccessat_ratio`, and `cold_start_ms`.
+
+---
+
+## Scenario 5: Multi-Module Interaction (Linear vs Super-Linear)
+
+1. Capture **Baseline** (0 target modules).
+2. Capture **Module A** alone, then **Module B** alone (and optionally C, D...).
+3. Capture **Combined** (A + B + ... enabled together).
+4. Open **Multi-Mod**, choose Baseline, check $\ge 2$ Single Modules, and choose Combined.
+5. Inspect `Interaction = Combined - SumSingles`:
+   - `SUPER-LINEAR (Contention)` means modules interfere or stack hooks/mounts beyond their individual costs.
+   - `ADDITIVE (~Linear)` means costs sum cleanly.
+   - `SUB-LINEAR (Amortized)` means shared runtime cost (such as Zygisk base overhead) is paid once.
+
+---
+
+## Clean Uninstall (Zero Leftovers)
+
+- Uninstall the APK normally: all snapshots live in app-private storage (`filesDir/snapshots/`) and are removed automatically.
+- Remove `aom_collector` from Magisk/KernelSU/APatch and reboot: `uninstall.sh` deletes `/data/adb/aom` completely.

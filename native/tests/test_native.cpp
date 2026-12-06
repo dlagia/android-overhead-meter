@@ -104,6 +104,7 @@ void test_probe_and_zero_fd_leak() {
     const std::string json = aom::probe_report_to_json(report);
     expect_true(!json.empty() && json.front() == '{' && json.back() == '}', "valid JSON envelope");
     expect_true(json.find("\"stat_sus_paths_ns\"") != std::string::npos, "JSON includes sus_paths");
+    expect_true(json.find("\"rusage_nivcsw\"") != std::string::npos, "JSON includes context switches");
 }
 
 }  // namespace

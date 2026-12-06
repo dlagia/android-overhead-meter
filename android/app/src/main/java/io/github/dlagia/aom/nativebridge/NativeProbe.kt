@@ -28,6 +28,8 @@ data class NativeProbeResult(
     val faccessatWrapperRatio: Double,
     val rusageUserUs: Long,
     val rusageSysUs: Long,
+    val rusageNvcsw: Long,
+    val rusageNivcsw: Long,
     val kernelCpuRatio: Double,
     val totalVmas: Long,
     val sharedLibVmas: Long,
@@ -81,7 +83,7 @@ object NativeProbe {
         procfsIterations: Int = 60,
         syscallIterations: Int = 2000
     ): NativeProbeResult {
-        check(loaded) { "Native library libaom_jni.so gagal dimuat." }
+        check(loaded) { "Failed to load native library libaom_jni.so." }
         val jsonStr = nativeRunProbeSuite(vfsIterations, procfsIterations, syscallIterations)
         return parseNativeJson(jsonStr)
     }
@@ -219,6 +221,8 @@ object NativeProbe {
             faccessatWrapperRatio = root.optDouble("faccessat_wrapper_ratio", 0.0),
             rusageUserUs = root.optLong("rusage_user_us", 0L),
             rusageSysUs = root.optLong("rusage_sys_us", 0L),
+            rusageNvcsw = root.optLong("rusage_nvcsw", 0L),
+            rusageNivcsw = root.optLong("rusage_nivcsw", 0L),
             kernelCpuRatio = root.optDouble("kernel_cpu_ratio", 0.0),
             totalVmas = maps?.optLong("total_vmas", 0L) ?: 0L,
             sharedLibVmas = maps?.optLong("shared_lib_vmas", 0L) ?: 0L,

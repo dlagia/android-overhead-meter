@@ -2,11 +2,14 @@ package io.github.dlagia.aom.math
 
 import io.github.dlagia.aom.model.BenchmarkSnapshot
 import io.github.dlagia.aom.model.ComparisonReport
+import io.github.dlagia.aom.model.DiagnosisFinding
 import io.github.dlagia.aom.model.Direction
 import io.github.dlagia.aom.model.InteractionRow
 import io.github.dlagia.aom.model.MetricCatalog
 import io.github.dlagia.aom.model.MetricDelta
+import io.github.dlagia.aom.model.MetricSpec
 import io.github.dlagia.aom.model.MultiModuleReport
+import io.github.dlagia.aom.model.OverheadSeverity
 import io.github.dlagia.aom.model.SampleStats
 import io.github.dlagia.aom.model.Significance
 import kotlin.math.abs
@@ -94,6 +97,7 @@ object StatsEngine {
             }
 
             val significance = classifySignificance(deltaPct, snr)
+            val severity = classifySeverity(spec, deltaPct, significance)
 
             deltas += MetricDelta(
                 spec = spec,
@@ -102,7 +106,8 @@ object StatsEngine {
                 deltaAbs = deltaAbs,
                 deltaPct = deltaPct,
                 snr = snr,
-                significance = significance
+                significance = significance,
+                severity = severity
             )
 
             if (spec.compositeWeight > 0.0 && deltaPct != null && spec.direction != Direction.INFO_ONLY) {
@@ -118,6 +123,13 @@ object StatsEngine {
         }
 
         val composite = if (totalWeight > EPS) weightedSum / totalWeight else null
+        val compositeSeverity = when {
+            composite == null -> OverheadSeverity.NORMAL
+            composite >= 25.0 -> OverheadSeverity.HIGH
+            composite >= 12.0 -> OverheadSeverity.ELEVATED
+            else -> OverheadSeverity.NORMAL
+        }
+        val findings = diagnoseBottlenecks(deltas)
 
         return ComparisonReport(
             baseline = baseline,
@@ -125,7 +137,9 @@ object StatsEngine {
             deltas = deltas,
             environmentWarnings = envWarnings,
             compositeOverheadPct = composite,
-            compositeBreakdown = breakdown
+            compositeSeverity = compositeSeverity,
+            compositeBreakdown = breakdown,
+            findings = findings
         )
     }
 
@@ -146,6 +160,111 @@ object StatsEngine {
         }
     }
 
+    private fun classifySeverity(
+        spec: MetricSpec,
+        deltaPct: Double?,
+        significance: Significance
+    ): OverheadSeverity {
+        if (spec.direction == Direction.INFO_ONLY || deltaPct == null || significance == Significance.NOISE) {
+            return OverheadSeverity.NORMAL
+        }
+        val regressionPct = if (spec.direction == Direction.LOWER_IS_BETTER) deltaPct else -deltaPct
+        return when {
+            regressionPct >= spec.highDeltaPctLimit -> OverheadSeverity.HIGH
+            regressionPct >= spec.normalDeltaPctLimit -> OverheadSeverity.ELEVATED
+            else -> OverheadSeverity.NORMAL
+        }
+    }
+
+    private fun diagnoseBottlenecks(deltas: List<MetricDelta>): List<DiagnosisFinding> {
+        val byKey = deltas.associateBy { it.spec.key }
+        val out = mutableListOf<DiagnosisFinding>()
+
+        fun pct(key: String): Double = byKey[key]?.deltaPct ?: 0.0
+        fun sig(key: String): Boolean = byKey[key]?.significance == Significance.SIGNIFICANT
+
+        // 1. Kernel VFS / SuSFS path & directory filtering
+        val susPct = pct("vfs_stat_sus_paths_ns")
+        val dentsPct = pct("vfs_getdents64_ns")
+        if ((sig("vfs_stat_sus_paths_ns") && susPct >= 10.0) || (sig("vfs_getdents64_ns") && dentsPct >= 10.0)) {
+            val sev = if (susPct >= 40.0 || dentsPct >= 30.0) OverheadSeverity.HIGH else OverheadSeverity.ELEVATED
+            out += DiagnosisFinding(
+                domain = "Kernel VFS / SuSFS / OverlayFS",
+                severity = sev,
+                summary = "VFS stat(probe)=${"%+.1f%%".format(susPct)}, getdents64=${"%+.1f%%".format(dentsPct)}. " +
+                    if (sev == OverheadSeverity.HIGH) {
+                        "Above normal range; check excessive sus_path entries or stacked OverlayFS mounts."
+                    } else {
+                        "Within expected range for active SuSFS/OverlayFS hooks."
+                    }
+            )
+        }
+
+        // 2. Userspace PLT/GOT vs raw kernel hook separation
+        val pltPct = pct("hook_plt_faccessat_ratio")
+        if (sig("hook_plt_faccessat_ratio") && pltPct >= 15.0) {
+            val sev = if (pltPct >= 30.0) OverheadSeverity.HIGH else OverheadSeverity.ELEVATED
+            out += DiagnosisFinding(
+                domain = "Userspace PLT / Libc Hook",
+                severity = sev,
+                summary = "libc/raw faccessat ratio increased ${"%+.1f%%".format(pltPct)}, indicating userspace PLT/inline hooking on Bionic symbols."
+            )
+        }
+
+        // 3. ART / LSPosed / Binder framework hooks
+        val binderPct = pct("hook_binder_ipc_us")
+        val artPct = pct("hook_art_reflect_ns")
+        val jniPct = pct("hook_jni_noop_ns")
+        if ((sig("hook_binder_ipc_us") && binderPct >= 15.0) || (sig("hook_art_reflect_ns") && artPct >= 15.0)) {
+            val sev = if (binderPct >= 50.0 || artPct >= 45.0) OverheadSeverity.HIGH else OverheadSeverity.ELEVATED
+            out += DiagnosisFinding(
+                domain = "ART / LSPosed / Binder Hooks",
+                severity = sev,
+                summary = "Binder=${"%+.1f%%".format(binderPct)}, ART Reflect=${"%+.1f%%".format(artPct)}, JNI=${"%+.1f%%".format(jniPct)}. " +
+                    if (sev == OverheadSeverity.HIGH) {
+                        "High hook latency; audit LSPosed modules scoped to system_server or target apps."
+                    } else {
+                        "Typical overhead when ART/framework hooks are active."
+                    }
+            )
+        }
+
+        // 4. Memory footprint (Zygote / Kernel Slab / system_server)
+        val zygotePct = pct("mem_zygote_pss_kb")
+        val slabPct = pct("mem_kernel_slab_kb")
+        val zygoteAbsMb = (byKey["mem_zygote_pss_kb"]?.deltaAbs ?: 0.0) / 1024.0
+        val slabAbsMb = (byKey["mem_kernel_slab_kb"]?.deltaAbs ?: 0.0) / 1024.0
+        if (zygotePct >= 10.0 || slabPct >= 8.0) {
+            val sev = if (zygotePct >= 20.0 || slabPct >= 18.0) OverheadSeverity.HIGH else OverheadSeverity.ELEVATED
+            out += DiagnosisFinding(
+                domain = "Memory Footprint (Zygote & Slab)",
+                severity = sev,
+                summary = "Zygote PSS ${"%+.1f MB".format(zygoteAbsMb)} (${"%+.1f%%".format(zygotePct)}), Kernel Slab ${"%+.1f MB".format(slabAbsMb)} (${"%+.1f%%".format(slabPct)})."
+            )
+        }
+
+        // 5. Boot blocking stage
+        val postFsPct = pct("boot_post_fs_data_ms")
+        val postFsAbs = byKey["boot_post_fs_data_ms"]?.deltaAbs ?: 0.0
+        if (postFsPct >= 12.0 && postFsAbs >= 200.0) {
+            val sev = if (postFsPct >= 25.0 || postFsAbs >= 1000.0) OverheadSeverity.HIGH else OverheadSeverity.ELEVATED
+            out += DiagnosisFinding(
+                domain = "Boot Blocking Stage (post-fs-data)",
+                severity = sev,
+                summary = "post-fs-data delayed by ${"%+.0f ms".format(postFsAbs)} (${"%+.1f%%".format(postFsPct)}). Move non-critical module setup to service.sh."
+            )
+        }
+
+        if (out.isEmpty()) {
+            out += DiagnosisFinding(
+                domain = "Overall Health",
+                severity = OverheadSeverity.NORMAL,
+                summary = "All measured subsystems are within normal overhead bounds or below the OS noise floor."
+            )
+        }
+        return out
+    }
+
     fun computeMultiModuleInteraction(
         baseline: BenchmarkSnapshot,
         singles: List<BenchmarkSnapshot>,
@@ -153,7 +272,7 @@ object StatsEngine {
     ): MultiModuleReport {
         val warnings = mutableListOf<String>()
         if (singles.size < 2) {
-            warnings += "Pilih minimal 2 snapshot modul tunggal untuk menghitung interaksi multi-modul."
+            warnings += "Select at least 2 single-module snapshots to compute multi-module interaction."
         }
         warnings += buildEnvironmentWarnings(baseline, combined)
 
@@ -211,26 +330,31 @@ object StatsEngine {
     ): List<String> {
         val w = mutableListOf<String>()
         if (a.environment.deviceModel != b.environment.deviceModel) {
-            w += "Perangkat berbeda (${a.environment.deviceModel} vs ${b.environment.deviceModel}): angka absolut tidak valid lintas device."
+            w += "Device mismatch (${a.environment.deviceModel} vs ${b.environment.deviceModel}): absolute numbers are not comparable across devices."
         }
         if (a.environment.buildFingerprint != b.environment.buildFingerprint) {
-            w += "ROM/Build fingerprint berubah antara Baseline dan Target."
+            w += "ROM build fingerprint changed between Baseline and Target."
         }
         if (a.environment.kernelRelease != b.environment.kernelRelease) {
-            w += "Kernel berbeda (${a.environment.kernelRelease} vs ${b.environment.kernelRelease}): valid untuk A/B kernel (mis. KSU vs KSU+SuSFS), pastikan ROM & modul identik."
+            w += "Kernel release changed (${a.environment.kernelRelease} vs ${b.environment.kernelRelease}): valid for kernel A/B (e.g., plain KSU vs KSU+SuSFS), keep ROM and modules identical."
+        }
+        val gA = a.environment.cpuGovernor
+        val gB = b.environment.cpuGovernor
+        if (gA != null && gB != null && gA != gB) {
+            w += "CPU governor mismatch ($gA vs $gB): frequency scaling policy differs between runs."
         }
         val tA = a.environment.cpuTempC
         val tB = b.environment.cpuTempC
         if (tA != null && tB != null && abs(tA - tB) >= 6.0) {
-            w += "Selisih suhu CPU besar (${"%.1f".format(tA)}C vs ${"%.1f".format(tB)}C): risiko thermal throttling memengaruhi hasil."
+            w += "Large CPU temperature gap (${"%.1f".format(tA)}C vs ${"%.1f".format(tB)}C): thermal throttling may skew latency."
         }
         val lA = a.environment.loadAvg1m
         val lB = b.environment.loadAvg1m
         if (lA != null && lB != null && abs(lA - lB) >= 2.0) {
-            w += "Beban background CPU (loadavg 1m) berbeda signifikan (${"%.2f".format(lA)} vs ${"%.2f".format(lB)})."
+            w += "Background CPU load (1m loadavg) differs significantly (${"%.2f".format(lA)} vs ${"%.2f".format(lB)})."
         }
         if (a.openFdsBefore != a.openFdsAfter || b.openFdsBefore != b.openFdsAfter) {
-            w += "Peringatan internal: terdeteksi perubahan open FD saat benchmark."
+            w += "Internal audit alert: open file descriptor count changed during a run."
         }
         return w
     }

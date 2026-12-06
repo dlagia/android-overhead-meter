@@ -476,7 +476,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
     // 7. Self memory summary (smaps_rollup with 4.14 smaps fallback)
     report.self_memory = parse_self_memory();
 
-    // 8. Process CPU usage delta (user vs kernel stime)
+    // 8. Process CPU usage & scheduler context-switch delta (user vs kernel stime)
     (void)::getrusage(RUSAGE_SELF, &ru_end);
     const uint64_t u0 = timeval_to_us(ru_start.ru_utime);
     const uint64_t u1 = timeval_to_us(ru_end.ru_utime);
@@ -484,6 +484,12 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
     const uint64_t s1 = timeval_to_us(ru_end.ru_stime);
     report.rusage_user_us = u1 >= u0 ? (u1 - u0) : 0;
     report.rusage_sys_us = s1 >= s0 ? (s1 - s0) : 0;
+    report.rusage_nvcsw = ru_end.ru_nvcsw >= ru_start.ru_nvcsw
+                              ? static_cast<uint64_t>(ru_end.ru_nvcsw - ru_start.ru_nvcsw)
+                              : 0;
+    report.rusage_nivcsw = ru_end.ru_nivcsw >= ru_start.ru_nivcsw
+                               ? static_cast<uint64_t>(ru_end.ru_nivcsw - ru_start.ru_nivcsw)
+                               : 0;
     const uint64_t total_cpu = report.rusage_user_us + report.rusage_sys_us;
     if (total_cpu > 0) {
         report.kernel_cpu_ratio =
@@ -517,6 +523,8 @@ std::string probe_report_to_json(const ProbeReport& r) {
     os << "\"faccessat_wrapper_ratio\":" << r.faccessat_wrapper_ratio << ",";
     os << "\"rusage_user_us\":" << r.rusage_user_us << ",";
     os << "\"rusage_sys_us\":" << r.rusage_sys_us << ",";
+    os << "\"rusage_nvcsw\":" << r.rusage_nvcsw << ",";
+    os << "\"rusage_nivcsw\":" << r.rusage_nivcsw << ",";
     os << "\"kernel_cpu_ratio\":" << r.kernel_cpu_ratio << ",";
     os << "\"maps_audit\":{"
        << "\"ok\":" << (r.maps_audit.ok ? "true" : "false") << ","

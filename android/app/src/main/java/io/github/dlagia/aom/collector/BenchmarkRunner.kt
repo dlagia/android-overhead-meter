@@ -23,7 +23,7 @@ class BenchmarkRunner(private val context: Context) {
         val warnings = mutableListOf<String>()
         val metrics = LinkedHashMap<String, MetricMeasurement>()
 
-        onProgress(0.05f, "Memeriksa akses root & baseline FD...")
+        onProgress(0.05f, "Checking root access and baseline file descriptors...")
         currentCoroutineContext().ensureActive()
 
         val fdsBefore = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
@@ -34,11 +34,11 @@ class BenchmarkRunner(private val context: Context) {
             RunMode.ROOT_FULL -> rootAvailable
         }
         if (mode == RunMode.ROOT_FULL && !rootAvailable) {
-            warnings += "Mode Root Full dipilih, tetapi akses su tidak tersedia. Beralih ke Non-Root."
+            warnings += "Root Full mode selected, but su access is unavailable. Falling back to Non-Root."
         }
 
-        // 1. Native C++17 VFS + Procfs + PLT/Syscall + Self-Process Audit (App UID!)
-        onProgress(0.20f, "Menjalankan Native C++17 Probe (VFS, SuSFS paths, procfs, PLT/syscall)...")
+        // 1. Native C++17 VFS + Procfs + PLT/Syscall + Self-Process Audit (App UID)
+        onProgress(0.20f, "Running Native C++17 Probe (VFS, SuSFS paths, procfs, PLT/syscall)...")
         currentCoroutineContext().ensureActive()
         val nativeRes = NativeProbe.runNativeSuite()
 
@@ -103,9 +103,17 @@ class BenchmarkRunner(private val context: Context) {
             value = nativeRes.kernelCpuRatio * 100.0,
             detail = "user=${nativeRes.rusageUserUs}us, sys=${nativeRes.rusageSysUs}us"
         )
+        metrics["cpu_involuntary_csw"] = MetricMeasurement(
+            key = "cpu_involuntary_csw",
+            value = nativeRes.rusageNivcsw.toDouble(),
+            detail = "voluntary=${nativeRes.rusageNvcsw}, involuntary=${nativeRes.rusageNivcsw}"
+        )
+        if (nativeRes.rusageNivcsw > 250L) {
+            warnings += "High involuntary context switches (${nativeRes.rusageNivcsw}): background CPU contention detected."
+        }
 
         // 2. ART / JNI / Reflection / Binder microbenchmarks
-        onProgress(0.50f, "Mengukur latensi ART, JNI boundary, Reflection & Binder IPC...")
+        onProgress(0.50f, "Measuring ART, JNI boundary, Reflection, and Binder IPC latency...")
         currentCoroutineContext().ensureActive()
 
         val jniStats = NativeProbe.benchmarkJniBoundaryNs()
@@ -133,7 +141,7 @@ class BenchmarkRunner(private val context: Context) {
         )
 
         // 3. Environment & Root System/Kernel/Zygote/Boot Audit
-        onProgress(0.70f, "Mengumpulkan audit lingkungan, Kernel Slab & Zygote...")
+        onProgress(0.70f, "Auditing environment, Kernel Slab, and Zygote memory...")
         currentCoroutineContext().ensureActive()
         val env = EnvironmentAudit.buildEnvironmentInfo(
             context = context,
@@ -143,10 +151,10 @@ class BenchmarkRunner(private val context: Context) {
         )
 
         if (env.cpuTempC != null && env.cpuTempC >= 45.0) {
-            warnings += "Suhu CPU tinggi (${"%.1f".format(env.cpuTempC)}C). Hasil dapat dipengaruhi thermal throttling."
+            warnings += "Elevated CPU temperature (${"%.1f".format(env.cpuTempC)}C). Results may reflect thermal throttling."
         }
         if (env.loadAvg1m != null && env.loadAvg1m >= 4.0) {
-            warnings += "Load average 1m tinggi (${"%.2f".format(env.loadAvg1m)}). Tunggu perangkat idle agar presisi."
+            warnings += "Elevated 1m load average (${"%.2f".format(env.loadAvg1m)}). Let the device idle before comparing."
         }
 
         if (useRoot) {
@@ -154,17 +162,17 @@ class BenchmarkRunner(private val context: Context) {
             currentCoroutineContext().ensureActive()
 
             if (mode == RunMode.ROOT_FULL) {
-                onProgress(0.85f, "Menjalankan Cold-Start Benchmark (am start -W, 3 run)...")
+                onProgress(0.85f, "Running Cold-Start Benchmark (am start -W, 3 runs)...")
                 collectColdStartMetric(coldStartComponent, metrics, warnings)
             }
         }
 
         val fdsAfter = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
         if (fdsBefore >= 0 && fdsAfter >= 0 && fdsAfter > fdsBefore + 2) {
-            warnings += "Audit internal FD: sebelum=$fdsBefore, sesudah=$fdsAfter."
+            warnings += "Internal FD audit: before=$fdsBefore, after=$fdsAfter."
         }
 
-        onProgress(1.0f, "Selesai.")
+        onProgress(1.0f, "Completed.")
 
         BenchmarkSnapshot(
             id = UUID.randomUUID().toString(),
@@ -183,7 +191,6 @@ class BenchmarkRunner(private val context: Context) {
         metrics: MutableMap<String, MetricMeasurement>,
         warnings: MutableList<String>
     ) {
-        // /proc/meminfo -> Kernel Slab
         val memRes = SafeSuExecutor.runSu("cat /proc/meminfo", 4000L)
         if (memRes.ok) {
             val parsed = ProcParsers.parseMemInfo(memRes.stdout)
@@ -195,10 +202,9 @@ class BenchmarkRunner(private val context: Context) {
                 )
             }
         } else {
-            warnings += "Gagal membaca /proc/meminfo via root."
+            warnings += "Failed to read /proc/meminfo via root."
         }
 
-        // Zygote64 + Zygote PSS (supports both smaps_rollup and Linux 4.14 smaps fallback)
         val zygoteScript = """
             for p in ${'$'}(pidof zygote64 zygote 2>/dev/null); do
                 if [ -r "/proc/${'$'}p/smaps_rollup" ]; then
@@ -220,7 +226,6 @@ class BenchmarkRunner(private val context: Context) {
             }
         }
 
-        // system_server PSS
         val sysSrvScript = """
             p=${'$'}(pidof system_server 2>/dev/null | awk '{print ${'$'}1}')
             if [ -n "${'$'}p" ]; then
@@ -243,7 +248,6 @@ class BenchmarkRunner(private val context: Context) {
             }
         }
 
-        // Boot phase timings from zero-daemon Root Module Collector (/data/adb/aom/boot_snapshot.json)
         val bootRes = SafeSuExecutor.runSu("cat /data/adb/aom/boot_snapshot.json 2>/dev/null", 3000L)
         var gotBootCompleted = false
         if (bootRes.ok && bootRes.stdout.trim().startsWith("{")) {
@@ -253,14 +257,14 @@ class BenchmarkRunner(private val context: Context) {
                     metrics["boot_post_fs_data_ms"] = MetricMeasurement(
                         key = "boot_post_fs_data_ms",
                         value = boot.postFsDataMs,
-                        detail = "Sumber: aom-collector (post-fs-data.sh)"
+                        detail = "Source: aom-collector (post-fs-data.sh)"
                     )
                 }
                 if (boot.bootCompletedMs != null) {
                     metrics["boot_completed_ms"] = MetricMeasurement(
                         key = "boot_completed_ms",
                         value = boot.bootCompletedMs,
-                        detail = "Sumber: aom-collector (boot-completed.sh), service=${boot.serviceMs?.let { "%.0f ms".format(it) } ?: "N/A"}"
+                        detail = "Source: aom-collector (boot-completed.sh), service=${boot.serviceMs?.let { "%.0f ms".format(it) } ?: "N/A"}"
                     )
                     gotBootCompleted = true
                 }
@@ -273,7 +277,7 @@ class BenchmarkRunner(private val context: Context) {
                 metrics["boot_completed_ms"] = MetricMeasurement(
                     key = "boot_completed_ms",
                     value = fallbackMs,
-                    detail = "Fallback: ro.boottime.* (install modul aom-collector untuk fase post-fs-data/service presisi)"
+                    detail = "Fallback: ro.boottime.* (install aom-collector module for exact post-fs-data/service phases)"
                 )
             }
         }
@@ -285,12 +289,12 @@ class BenchmarkRunner(private val context: Context) {
         warnings: MutableList<String>
     ) {
         if (!SafeSuExecutor.isValidComponent(component)) {
-            warnings += "Format component cold-start tidak valid: $component"
+            warnings += "Invalid cold-start component format: $component"
             return
         }
         val pkg = component.substringBefore('/')
         if (!SafeSuExecutor.isValidPackage(pkg)) {
-            warnings += "Nama package cold-start tidak valid: $pkg"
+            warnings += "Invalid cold-start package name: $pkg"
             return
         }
         val times = mutableListOf<Double>()
@@ -303,7 +307,6 @@ class BenchmarkRunner(private val context: Context) {
                 if (ms != null) times += ms
             }
         }
-        // Return target cleanly to background without leaving force-stopped app stuck in foreground
         if (times.isNotEmpty()) {
             val stats = StatsEngine.computeStats(times)
             metrics["cold_start_ms"] = MetricMeasurement(
@@ -313,7 +316,7 @@ class BenchmarkRunner(private val context: Context) {
                 detail = "target=$component, runs=${times.size}, min=${"%.0f".format(stats.min)}ms, max=${"%.0f".format(stats.max)}ms"
             )
         } else {
-            warnings += "Cold-start benchmark gagal pada $component."
+            warnings += "Cold-start benchmark failed for $component."
         }
     }
 }

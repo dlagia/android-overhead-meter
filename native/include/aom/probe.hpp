@@ -82,9 +82,11 @@ struct ProbeReport {
     double getpid_wrapper_ratio = 0.0;
     double faccessat_wrapper_ratio = 0.0;
 
-    // Process CPU usage during benchmark window
+    // Process CPU usage & scheduler context switches during benchmark window
     uint64_t rusage_user_us = 0;
     uint64_t rusage_sys_us = 0;
+    uint64_t rusage_nvcsw = 0;
+    uint64_t rusage_nivcsw = 0;
     double kernel_cpu_ratio = 0.0;
 
     // Self-process audits (works in both Non-Root and Root modes)

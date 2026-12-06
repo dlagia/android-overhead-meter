@@ -44,42 +44,52 @@ class SnapshotStore(context: Context) {
         File(snapshotsDir, "$safeId.json").delete()
     }
 
+    fun exportSnapshotJson(snapshot: BenchmarkSnapshot): File {
+        val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val file = File(exportsDir, "aom-snapshot-$ts.json")
+        file.writeText(toJson(snapshot).toString(2))
+        return file
+    }
+
     fun exportComparisonMarkdown(report: ComparisonReport): File {
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(exportsDir, "aom-compare-$ts.md")
         val sb = StringBuilder()
-        sb.appendLine("# Android Overhead Meter — Laporan Perbandingan A/B")
+        sb.appendLine("# Android Overhead Meter — A/B Comparison Report")
         sb.appendLine()
-        sb.appendLine("- **Baseline (A)**: ${report.baseline.label} (`${report.baseline.environment.rootManager}`, SuSFS: `${report.baseline.environment.susfsVersion}`, Zygisk: `${report.baseline.environment.zygiskEngine}`, Modul aktif: `${report.baseline.environment.enabledModuleCount}`)")
-        sb.appendLine("- **Target (B)**: ${report.target.label} (`${report.target.environment.rootManager}`, SuSFS: `${report.target.environment.susfsVersion}`, Zygisk: `${report.target.environment.zygiskEngine}`, Modul aktif: `${report.target.environment.enabledModuleCount}`)")
-        sb.appendLine("- **Perangkat**: ${report.target.environment.manufacturer} ${report.target.environment.deviceModel} (Android ${report.target.environment.androidVersion}, API ${report.target.environment.apiLevel}, ABI ${report.target.environment.abi})")
+        sb.appendLine("- **Baseline (A)**: ${report.baseline.label} (`${report.baseline.environment.rootManager}`, SuSFS: `${report.baseline.environment.susfsVersion}`, Zygisk: `${report.baseline.environment.zygiskEngine}`, Enabled modules: `${report.baseline.environment.enabledModuleCount}`)")
+        sb.appendLine("- **Target (B)**: ${report.target.label} (`${report.target.environment.rootManager}`, SuSFS: `${report.target.environment.susfsVersion}`, Zygisk: `${report.target.environment.zygiskEngine}`, Enabled modules: `${report.target.environment.enabledModuleCount}`)")
+        sb.appendLine("- **Device**: ${report.target.environment.manufacturer} ${report.target.environment.deviceModel} (Android ${report.target.environment.androidVersion}, API ${report.target.environment.apiLevel}, ABI ${report.target.environment.abi})")
         sb.appendLine("- **Kernel A / B**: `${report.baseline.environment.kernelRelease}` vs `${report.target.environment.kernelRelease}`")
         if (report.compositeOverheadPct != null) {
-            sb.appendLine("- **Indeks Overhead Komposit (Tertimbang)**: **${"%+.2f%%".format(report.compositeOverheadPct)}**")
+            sb.appendLine("- **Composite Overhead Index (Weighted)**: **${"%+.2f%%".format(report.compositeOverheadPct)}** (`${report.compositeSeverity}`)")
         }
         sb.appendLine()
+        sb.appendLine("## Automated Bottleneck Diagnosis")
+        report.findings.forEach { sb.appendLine("- **[${it.severity}] ${it.domain}**: ${it.summary}") }
+        sb.appendLine()
         if (report.environmentWarnings.isNotEmpty()) {
-            sb.appendLine("## Peringatan Validitas Lingkungan")
+            sb.appendLine("## Environment Validity Warnings")
             report.environmentWarnings.forEach { sb.appendLine("- $it") }
             sb.appendLine()
         }
-        sb.appendLine("## Detail Metrik & Signifikansi")
-        sb.appendLine("| Metrik | Baseline (A) | Target (B) | Delta | Delta % | SNR | Status |")
-        sb.appendLine("|---|---:|---:|---:|---:|---:|---|")
+        sb.appendLine("## Metric Breakdown & Significance")
+        sb.appendLine("| Metric | Baseline (A) | Target (B) | Delta | Delta % | SNR | Significance | Severity |")
+        sb.appendLine("|---|---:|---:|---:|---:|---:|---|---|")
         for (d in report.deltas) {
             val pct = d.deltaPct?.let { "%+.2f%%".format(it) } ?: "N/A"
             val snr = d.snr?.let { "%.2f".format(it) } ?: "-"
             sb.appendLine(
                 "| ${d.spec.title} (${d.spec.unit}) | ${"%.2f".format(d.baselineValue)} | " +
-                    "${"%.2f".format(d.targetValue)} | ${"%+.2f".format(d.deltaAbs)} | $pct | $snr | ${d.significance} |"
+                    "${"%.2f".format(d.targetValue)} | ${"%+.2f".format(d.deltaAbs)} | $pct | $snr | ${d.significance} | ${d.severity} |"
             )
         }
         sb.appendLine()
-        sb.appendLine("## Dasar Rumus")
+        sb.appendLine("## Formulas")
         sb.appendLine("- `Delta = median(B) - median(A)`")
         sb.appendLine("- `Delta% = (Delta / |median(A)|) * 100%`")
         sb.appendLine("- `SNR = |Delta| / sqrt((1.4826 * MAD_A)^2 + (1.4826 * MAD_B)^2 + eps)`")
-        sb.appendLine("- `SIGNIFICANT`: `SNR >= 2.0` dan `|Delta%| >= 3.0%`")
+        sb.appendLine("- `SIGNIFICANT`: `SNR >= 2.0` and `|Delta%| >= 3.0%`")
         file.writeText(sb.toString())
         return file
     }
@@ -88,14 +98,14 @@ class SnapshotStore(context: Context) {
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val file = File(exportsDir, "aom-multimodule-$ts.md")
         val sb = StringBuilder()
-        sb.appendLine("# Android Overhead Meter — Laporan Interaksi Multi-Modul")
+        sb.appendLine("# Android Overhead Meter — Multi-Module Interaction Report")
         sb.appendLine()
         sb.appendLine("- **Baseline**: ${report.baseline.label}")
-        sb.appendLine("- **Modul Tunggal**: ${report.singles.joinToString { it.label }}")
-        sb.appendLine("- **Kombinasi**: ${report.combined.label}")
-        sb.appendLine("- **Rumus**: `Delta_interaction = Delta_combined - sum(Delta_single_i)`")
+        sb.appendLine("- **Single Modules**: ${report.singles.joinToString { it.label }}")
+        sb.appendLine("- **Combined**: ${report.combined.label}")
+        sb.appendLine("- **Formula**: `Delta_interaction = Delta_combined - sum(Delta_single_i)`")
         sb.appendLine()
-        sb.appendLine("| Metrik | Sum Single | Combined | Interaction | Klasifikasi |")
+        sb.appendLine("| Metric | Sum Singles | Combined | Interaction | Classification |")
         sb.appendLine("|---|---:|---:|---:|---|")
         for (row in report.rows) {
             sb.appendLine(
@@ -133,6 +143,7 @@ class SnapshotStore(context: Context) {
                 put("cpuTempC", s.environment.cpuTempC ?: JSONObject.NULL)
                 put("loadAvg1m", s.environment.loadAvg1m ?: JSONObject.NULL)
                 put("batteryPct", s.environment.batteryPct ?: JSONObject.NULL)
+                put("cpuGovernor", s.environment.cpuGovernor ?: JSONObject.NULL)
                 put("hookMarkersInSelfMaps", JSONArray(s.environment.hookMarkersInSelfMaps))
             }
 
@@ -207,6 +218,7 @@ class SnapshotStore(context: Context) {
                 cpuTempC = if (envObj.isNull("cpuTempC")) null else envObj.optDouble("cpuTempC"),
                 loadAvg1m = if (envObj.isNull("loadAvg1m")) null else envObj.optDouble("loadAvg1m"),
                 batteryPct = if (envObj.isNull("batteryPct")) null else envObj.optInt("batteryPct"),
+                cpuGovernor = if (envObj.isNull("cpuGovernor")) null else envObj.optString("cpuGovernor"),
                 hookMarkersInSelfMaps = markers
             )
 

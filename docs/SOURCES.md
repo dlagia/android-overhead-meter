@@ -1,58 +1,63 @@
-# Sumber Informasi Primer (Verifiable Sources)
+# Primary Sources & Useful Links
 
-Setiap metrik dan metode pengukuran di **Android Overhead Meter (AOM)** bersumber langsung dari antarmuka kernel Linux, spesifikasi POSIX, dan dokumentasi resmi AOSP / ekosistem root Android berikut.
+Every metric, parser, and statistical threshold in **Android Overhead Meter (AOM)** maps directly to an official specification or upstream project below.
 
 ---
 
-## 1. Sumber Waktu & Syscall Linux / POSIX
+## 1. Linux Kernel & POSIX Specifications
 
-| Komponen | Antarmuka / Path | Referensi Primer |
+| Topic | Exact Interface | Official Source |
 |---|---|---|
-| High-Resolution Monotonic Timer | `clock_gettime(CLOCK_MONOTONIC_RAW)` (fallback `CLOCK_MONOTONIC`) | Linux `clock_gettime(2)` man page — kebal terhadap penyesuaian NTP/adjtime sehingga aman untuk mikrobenchmark nanodetik. |
-| VFS Inode & Path Lookup | `stat(2)`, `openat(2)`, `close(2)`, `faccessat(2)` | Linux `stat(2)`, `openat(2)`, `fs/namei.c`, `fs/stat.c` (Linux Kernel source tree). |
-| Directory Enumeration | `syscall(SYS_getdents64, ...)` | Linux `getdents64(2)`, `fs/readdir.c` (`filldir64`). |
-| Raw Syscall vs libc Wrapper | `syscall(SYS_getpid)`, `syscall(SYS_faccessat)` vs Bionic libc | Linux `syscall(2)`, Android Bionic libc & ELF PLT/GOT ABI. |
-| CPU User vs Kernel Time | `getrusage(RUSAGE_SELF)` (`ru_utime`, `ru_stime`) | POSIX / Linux `getrusage(2)`. |
+| High-resolution monotonic timing | `clock_gettime(CLOCK_MONOTONIC_RAW)` | https://man7.org/linux/man-pages/man2/clock_gettime.2.html |
+| VFS stat / path resolution | `stat(2)`, `fstatat(2)` | https://man7.org/linux/man-pages/man2/stat.2.html |
+| File descriptor open/close | `openat(2)`, `close(2)` | https://man7.org/linux/man-pages/man2/openat.2.html |
+| Directory enumeration | `getdents64(2)` | https://man7.org/linux/man-pages/man2/getdents64.2.html |
+| Raw syscall invocation | `syscall(2)` | https://man7.org/linux/man-pages/man2/syscall.2.html |
+| Process CPU `utime`/`stime` & context switches | `getrusage(2)` (`ru_utime`, `ru_stime`, `ru_nvcsw`, `ru_nivcsw`) | https://man7.org/linux/man-pages/man2/getrusage.2.html |
+| `/proc/meminfo`, `/proc/<pid>/smaps_rollup`, `/proc/<pid>/smaps`, `/proc/<pid>/maps`, `/proc/<pid>/mountinfo`, `/proc/uptime`, `/proc/loadavg` | Linux procfs | https://docs.kernel.org/filesystems/proc.html & https://man7.org/linux/man-pages/man5/proc.5.html |
+| OverlayFS merged directories & copy-up | `overlayfs` | https://docs.kernel.org/filesystems/overlayfs.html |
+| CPU scaling governor | `/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor` | https://docs.kernel.org/admin-guide/pm/cpufreq.html |
+| Thermal zones | `/sys/class/thermal/thermal_zone*/temp` | https://docs.kernel.org/driver-api/thermal/sysfs-api.html |
+
+> **Kernel 4.14 Non-GKI Note:** `/proc/<pid>/smaps_rollup` was added in mainline Linux 4.14, but many vendor 4.14 kernels omit it. AOM checks `smaps_rollup` first and falls back automatically to summing `/proc/<pid>/smaps` so memory accounting stays accurate on both older Non-GKI and modern GKI kernels.
 
 ---
 
-## 2. Sumber Procfs, Memori & Kernel Internals
+## 2. Android / AOSP Official Documentation
 
-| Metrik | Path Kernel | Referensi Primer |
-|---|---|---|
-| App / Zygote / `system_server` PSS & Private Dirty | `/proc/<pid>/smaps_rollup` (otomatis fallback ke `/proc/<pid>/smaps` untuk kernel Linux 4.14 Non-GKI) | Linux Kernel `Documentation/filesystems/proc.rst` — `smaps_rollup` diperkenalkan di Linux 4.14 mainline tetapi sering tidak di-backport pada kernel vendor 4.14 lama, sehingga fallback `smaps` menjamin akurasi lintas versi kernel. |
-| Process VMA & Loaded Libraries | `/proc/self/maps` | Linux `proc(5)` — menunjukkan seluruh VMA, halaman `rwxp` anonim (trampoline JIT/inline hook), serta pustaka `.so` yang dipetakan ke proses. |
-| Visible Mount Table & OverlayFS | `/proc/self/mountinfo`, `/proc/mounts` | Linux `Documentation/filesystems/proc.rst` (`mountinfo`), `Documentation/filesystems/overlayfs.rst`. |
-| Kernel Slab & Memory Breakdown | `/proc/meminfo` (`Slab`, `SReclaimable`, `SUnreclaim`, `PageTables`, `KernelStack`, `MemAvailable`) | Linux `Documentation/filesystems/proc.rst` (`/proc/meminfo`). |
-| Boot Monotonic Uptime | `/proc/uptime` | Linux `proc(5)` (`/proc/uptime`). |
-| Background Load & Thermal Guard | `/proc/loadavg`, `/sys/class/thermal/thermal_zone*/temp` | Linux `proc(5)`, Linux Thermal Sysfs API (`Documentation/driver-api/thermal/sysfs-api.rst`). |
-
----
-
-## 3. Sumber Android Framework (AOSP)
-
-| Metrik | Antarmuka AOSP | Referensi Primer |
-|---|---|---|
-| ART <-> JNI Boundary | JNI native method (`System.nanoTime()` + `nativeNoopPing`) | AOSP ART & JNI Specification (`art/runtime/jni`). |
-| ART Reflection Dispatch | `java.lang.reflect.Method.invoke()` | AOSP ART Reflection (`art/runtime/reflection.cc`). |
-| Binder IPC Latency | `PackageManager.getPackageInfo()` | AOSP Binder IPC & `PackageManagerService` (`frameworks/base/services/core/java/com/android/server/pm`). |
-| Boot Timing Fallback | `ro.boottime.*` system properties | AOSP `system/core/init` boot timing properties (Android 8.0+ / API 26+). |
-| App Cold-Start Latency | `am force-stop <pkg>` + `am start -W -n <component>` (`TotalTime`) | AOSP `ActivityManagerShellCommand` (`frameworks/base/services/core/java/com/android/server/am`). |
+| Topic | Source |
+|---|---|
+| Android Runtime (ART) & JNI architecture | https://source.android.com/docs/core/runtime |
+| Android memory accounting (RSS, PSS, Private Dirty, Zygote CoW) | https://developer.android.com/topic/performance/memory-overview |
+| App cold-start measurement (`am start -W`, `TotalTime`, `WaitTime`) | https://developer.android.com/topic/performance/vitals/launch-time |
+| Binder IPC architecture | https://source.android.com/docs/core/architecture/hidl/binder-ipc |
+| Android 16 KB page-size alignment (`-Wl,-z,max-page-size=16384`) | https://developer.android.com/guide/practices/page-sizes |
 
 ---
 
-## 4. Sumber Ekosistem Root, SuSFS, Zygisk & Hook
+## 3. Root Managers, SuSFS, Zygisk & Hooking Frameworks
 
-| Komponen | Mekanisme yang Diukur | Referensi Primer |
-|---|---|---|
-| **Magisk / KernelSU / KernelSU-Next / APatch** | Fase `post-fs-data.sh` (blocking), `service.sh` (late_start), `boot-completed.sh`, serta `/data/adb/modules/*` dan OverlayFS/magic mount. | Dokumentasi resmi Magisk Module Developer Guide, KernelSU Module Guide, dan APatch Module Lifecycle. |
-| **SuSFS (`susfs4ksu`)** | Hook kernel pada `fs/namei.c`, `fs/readdir.c`, `fs/stat.c`, `fs/proc_namespace.c`, `fs/proc/task_mmu.c` (`sus_path`, `sus_mount`, `sus_kstat`, `sus_maps`, `try_umount`). Filter SuSFS umumnya aktif untuk **unprivileged app UID (`uid >= 10000`)** dan melewati root UID 0 — alasan utama AOM menjalankan probe VFS & procfs dari proses APK non-root! | Repositori & patch SuSFS (`simonpunk/susfs4ksu`). |
-| **Zygisk / ReZygisk / ZygiskNext / NeoZygisk** | Injeksi ke `zygote64`/`zygote`, penambahan VMA & `Private_Dirty`/`PSS` pada Zygote dan setiap aplikasi hasil fork, serta PLT/GOT hook. | Dokumentasi arsitektur Zygisk API & implementasi ReZygisk / ZygiskNext. |
-| **LSPosed / LSPlant / Pine / Dobby / ShadowHook** | Hook metode ART (tercermin di `hook_art_reflect_ns`, `hook_jni_noop_ns`, `hook_binder_ipc_us`), injeksi ke `system_server`, serta anon RWX trampoline di `/proc/self/maps`. | Dokumentasi arsitektur LSPlant & LSPosed. |
+| Ecosystem Component | Upstream Repository / Docs |
+|---|---|
+| **Magisk** (boot stages, magic mount, module spec) | https://github.com/topjohnwu/Magisk & https://topjohnwu.github.io/Magisk/guides.html |
+| **KernelSU** (module lifecycle, OverlayFS, umount) | https://github.com/tiann/KernelSU & https://kernelsu.org/guide/module.html |
+| **APatch** (KernelPatch root manager & module runtime) | https://github.com/bmax121/APatch |
+| **SuSFS (`susfs4ksu`)** (VFS/procfs kernel hiding hooks) | https://gitlab.com/simonpunk/susfs4ksu |
+| **ReZygisk** (open-source Zygisk implementation) | https://github.com/PerformanC/ReZygisk |
+| **ZygiskNext** (standalone Zygisk engine) | https://github.com/Dr-TSNG/ZygiskNext |
+| **LSPosed & LSPlant** (ART method hooking architecture) | https://github.com/LSPosed/LSPosed & https://github.com/LSPosed/LSPlant |
 
 ---
 
-## 5. Sumber Metodologi Statistik
+## 4. Peer-Reviewed Statistical References
 
-- Hyndman, R. J., & Fan, Y. (1996). *Sample Quantiles in Statistical Packages*. The American Statistician, 50(4), 361–365 (Type 7 quantile estimator).
-- Leys, C., Ley, C., Klein, O., Bernard, P., & Licata, L. (2013). *Detecting outliers: Do not use standard deviation around the mean, use absolute deviation around the median*. Journal of Experimental Social Psychology, 49(4), 764–766 (MAD & faktor konsistensi normal $1.4826$).
+- **Hyndman, R. J., & Fan, Y. (1996).** *Sample Quantiles in Statistical Packages.* The American Statistician, 50(4), 361–365. DOI: https://doi.org/10.1080/00031305.1996.10473566
+- **Leys, C., Ley, C., Klein, O., Bernard, P., & Licata, L. (2013).** *Detecting outliers: Do not use standard deviation around the mean, use absolute deviation around the median.* Journal of Experimental Social Psychology, 49(4), 764–766. DOI: https://doi.org/10.1016/j.jesp.2013.03.013
+
+---
+
+## 5. Useful Complementary Android Profiling Tools
+
+- **Android `simpleperf`** (hardware PMU & kernel/userspace CPU flamegraphs): https://android.googlesource.com/platform/system/extras/+/main/simpleperf/doc/README.md
+- **Perfetto System Tracing** (kernel ftrace, sched slices, Binder transactions, frame timing): https://perfetto.dev/docs/
+- **Android `dumpsys` diagnostics** (`meminfo`, `batterystats`, `procstats`): https://developer.android.com/tools/dumpsys

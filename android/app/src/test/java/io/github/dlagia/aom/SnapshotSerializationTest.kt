@@ -43,6 +43,7 @@ class SnapshotSerializationTest {
                 cpuTempC = 37.5,
                 loadAvg1m = null,
                 batteryPct = 78,
+                cpuGovernor = "schedutil",
                 hookMarkersInSelfMaps = listOf("rezygisk")
             ),
             metrics = mapOf(
@@ -67,6 +68,7 @@ class SnapshotSerializationTest {
         assertEquals(snap.environment.susfsVersion, restored.environment.susfsVersion)
         assertEquals(37.5, restored.environment.cpuTempC!!, 1e-6)
         assertNull(restored.environment.loadAvg1m)
+        assertEquals("schedutil", restored.environment.cpuGovernor)
         assertEquals(listOf("rezygisk"), restored.environment.hookMarkersInSelfMaps)
         assertEquals(1420.5, restored.metrics["vfs_stat_sus_paths_ns"]!!.value, 1e-6)
         assertEquals(400, restored.metrics["vfs_stat_sus_paths_ns"]!!.stats!!.count)

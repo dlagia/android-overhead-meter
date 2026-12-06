@@ -4,6 +4,7 @@ import io.github.dlagia.aom.math.StatsEngine
 import io.github.dlagia.aom.model.BenchmarkSnapshot
 import io.github.dlagia.aom.model.EnvironmentInfo
 import io.github.dlagia.aom.model.MetricMeasurement
+import io.github.dlagia.aom.model.OverheadSeverity
 import io.github.dlagia.aom.model.RunMode
 import io.github.dlagia.aom.model.Significance
 import org.junit.Assert.assertEquals
@@ -14,7 +15,11 @@ import org.junit.Test
 
 class StatsEngineTest {
 
-    private fun dummyEnv(tempC: Double = 36.0, kernel: String = "4.14.186-perf") = EnvironmentInfo(
+    private fun dummyEnv(
+        tempC: Double = 36.0,
+        kernel: String = "4.14.186-perf",
+        governor: String = "schedutil"
+    ) = EnvironmentInfo(
         deviceModel = "rosemary",
         manufacturer = "Xiaomi",
         brand = "Redmi",
@@ -27,7 +32,7 @@ class StatsEngineTest {
         rootAvailable = true,
         rootUsed = true,
         rootManager = "KernelSU",
-        susfsStatus = "Aktif",
+        susfsStatus = "Active / Detected",
         susfsVersion = "v1.5.5",
         zygiskEngine = "ReZygisk",
         lsposedStatus = "None",
@@ -38,17 +43,25 @@ class StatsEngineTest {
         cpuTempC = tempC,
         loadAvg1m = 0.8,
         batteryPct = 80,
+        cpuGovernor = governor,
         hookMarkersInSelfMaps = emptyList()
     )
 
-    private fun snapshot(id: String, label: String, statSus: Double, pssKb: Double, tempC: Double = 36.0): BenchmarkSnapshot {
+    private fun snapshot(
+        id: String,
+        label: String,
+        statSus: Double,
+        pssKb: Double,
+        tempC: Double = 36.0,
+        governor: String = "schedutil"
+    ): BenchmarkSnapshot {
         val susStats = StatsEngine.computeStats(listOf(statSus - 10, statSus - 5, statSus, statSus + 5, statSus + 10))
         return BenchmarkSnapshot(
             id = id,
             label = label,
             timestampMs = 1000L,
             mode = RunMode.AUTO,
-            environment = dummyEnv(tempC = tempC),
+            environment = dummyEnv(tempC = tempC, governor = governor),
             metrics = mapOf(
                 "vfs_stat_sus_paths_ns" to MetricMeasurement("vfs_stat_sus_paths_ns", statSus, susStats),
                 "mem_self_pss_kb" to MetricMeasurement("mem_self_pss_kb", pssKb)
@@ -69,17 +82,20 @@ class StatsEngineTest {
     }
 
     @Test
-    fun compareSnapshotsDetectsSignificantOverheadAndThermalDrift() {
-        val base = snapshot("a", "Baseline", statSus = 1000.0, pssKb = 40000.0, tempC = 35.0)
-        val target = snapshot("b", "SuSFS", statSus = 1250.0, pssKb = 42000.0, tempC = 43.0)
+    fun compareSnapshotsDetectsHighOverheadDiagnosisThermalAndGovernorMismatch() {
+        val base = snapshot("a", "Baseline", statSus = 1000.0, pssKb = 40000.0, tempC = 35.0, governor = "schedutil")
+        val target = snapshot("b", "SuSFS Heavy", statSus = 1500.0, pssKb = 42000.0, tempC = 43.0, governor = "powersave")
 
         val report = StatsEngine.compareSnapshots(base, target)
         val susDelta = report.deltas.first { it.spec.key == "vfs_stat_sus_paths_ns" }
-        assertEquals(250.0, susDelta.deltaAbs, 1e-6)
-        assertEquals(25.0, susDelta.deltaPct!!, 1e-6)
+        assertEquals(500.0, susDelta.deltaAbs, 1e-6)
+        assertEquals(50.0, susDelta.deltaPct!!, 1e-6)
         assertEquals(Significance.SIGNIFICANT, susDelta.significance)
+        assertEquals(OverheadSeverity.HIGH, susDelta.severity)
         assertNotNull(report.compositeOverheadPct)
-        assertTrue(report.environmentWarnings.any { it.contains("suhu CPU") })
+        assertTrue(report.findings.any { it.domain.contains("SuSFS") && it.severity == OverheadSeverity.HIGH })
+        assertTrue(report.environmentWarnings.any { it.contains("temperature gap") })
+        assertTrue(report.environmentWarnings.any { it.contains("governor mismatch") })
     }
 
     @Test

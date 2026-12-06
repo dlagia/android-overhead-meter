@@ -1,8 +1,8 @@
 package io.github.dlagia.aom.model
 
 enum class RunMode(val label: String) {
-    AUTO("Auto (Non-Root + Root jika tersedia)"),
-    NON_ROOT_ONLY("Non-Root Only (App UID murni)"),
+    AUTO("Auto (Non-Root + Root if available)"),
+    NON_ROOT_ONLY("Non-Root Only (Unprivileged App UID)"),
     ROOT_FULL("Root Full (+ Cold-Start & Kernel Audit)")
 }
 
@@ -12,7 +12,7 @@ enum class MetricCategory(val title: String) {
     HOOK("Hook / JNI / ART / PLT"),
     MEMORY("RAM, Zygote & Kernel Slab"),
     BOOT("Boot Phase & Module"),
-    CPU("CPU Kernel Ratio & Cold-Start")
+    CPU("CPU Kernel Ratio, Scheduler & Cold-Start")
 }
 
 enum class Direction {
@@ -25,6 +25,12 @@ enum class Significance {
     NOISE,
     MARGINAL,
     SIGNIFICANT
+}
+
+enum class OverheadSeverity {
+    NORMAL,
+    ELEVATED,
+    HIGH
 }
 
 data class SampleStats(
@@ -53,7 +59,36 @@ data class MetricSpec(
     val requiresRoot: Boolean,
     val description: String,
     val formula: String,
-    val source: String
+    val normalOverheadRange: String,
+    val normalDeltaPctLimit: Double,
+    val highDeltaPctLimit: Double,
+    val sourceLabel: String,
+    val sourceUrl: String
+)
+
+data class StackReferenceBand(
+    val layer: String,
+    val normalRange: String,
+    val elevatedThreshold: String,
+    val primaryMetrics: String,
+    val notes: String
+)
+
+data class UsefulLink(
+    val title: String,
+    val category: String,
+    val url: String,
+    val summary: String
+)
+
+data class LivePreCheck(
+    val rootAvailable: Boolean,
+    val cpuTempC: Double?,
+    val loadAvg1m: Double?,
+    val batteryPct: Int?,
+    val cpuGovernor: String?,
+    val readyForBenchmark: Boolean,
+    val advice: String
 )
 
 data class EnvironmentInfo(
@@ -80,6 +115,7 @@ data class EnvironmentInfo(
     val cpuTempC: Double?,
     val loadAvg1m: Double?,
     val batteryPct: Int?,
+    val cpuGovernor: String?,
     val hookMarkersInSelfMaps: List<String>
 )
 
@@ -109,7 +145,14 @@ data class MetricDelta(
     val deltaAbs: Double,
     val deltaPct: Double?,
     val snr: Double?,
-    val significance: Significance
+    val significance: Significance,
+    val severity: OverheadSeverity
+)
+
+data class DiagnosisFinding(
+    val domain: String,
+    val severity: OverheadSeverity,
+    val summary: String
 )
 
 data class ComparisonReport(
@@ -118,7 +161,9 @@ data class ComparisonReport(
     val deltas: List<MetricDelta>,
     val environmentWarnings: List<String>,
     val compositeOverheadPct: Double?,
-    val compositeBreakdown: List<Pair<String, Double>>
+    val compositeSeverity: OverheadSeverity,
+    val compositeBreakdown: List<Pair<String, Double>>,
+    val findings: List<DiagnosisFinding>
 )
 
 data class InteractionRow(
@@ -149,9 +194,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.12,
             requiresRoot = false,
-            description = "Latensi stat() pada file sistem (/system/build.prop). Mengukur overhead inode lookup, OverlayFS/magic-mount layer, dan hook sus_kstat di VFS.",
-            formula = "median(t1 - t0) [CLOCK_MONOTONIC_RAW], setelah warmup 10%",
-            source = "Linux stat(2), clock_gettime(2) CLOCK_MONOTONIC_RAW, Linux VFS & OverlayFS docs (Documentation/filesystems/overlayfs.rst), SuSFS fs/stat.c"
+            description = "Latency of stat() on /system/build.prop. Captures VFS inode lookup, OverlayFS upper/lower traversal, and sus_kstat hook overhead.",
+            formula = "median(t1 - t0) via CLOCK_MONOTONIC_RAW after 10% warmup discard",
+            normalOverheadRange = "Stock: ~800-3500 ns | Normal delta: < +10% | High: > +25%",
+            normalDeltaPctLimit = 10.0,
+            highDeltaPctLimit = 25.0,
+            sourceLabel = "Linux stat(2) & OverlayFS Kernel Docs",
+            sourceUrl = "https://docs.kernel.org/filesystems/overlayfs.html"
         ),
         MetricSpec(
             key = "vfs_stat_sus_paths_ns",
@@ -161,9 +210,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.14,
             requiresRoot = false,
-            description = "Latensi stat() pada path target hiding (/system/xbin/su, /sbin/.magisk, /data/adb/ksu, /data/adb/ap, probe non-existent) sebagai App UID non-root. Memicu langsung filter sus_path di kernel.",
-            formula = "median(t1 - t0) across probe paths [CLOCK_MONOTONIC_RAW]",
-            source = "Linux stat(2) / filename_lookup (fs/namei.c), SuSFS sus_path kernel inline hooks (UID >= 10000 filtering)"
+            description = "Latency of stat() on root-hiding probe paths (/system/xbin/su, /sbin/.magisk, /data/adb/ksu, /data/adb/ap, nonexistent probe) from an unprivileged app UID (uid >= 10000), directly exercising SuSFS sus_path filters.",
+            formula = "median(t1 - t0) across probe path ring via CLOCK_MONOTONIC_RAW",
+            normalOverheadRange = "SuSFS normal delta: +3% to +25% | High: > +40%",
+            normalDeltaPctLimit = 25.0,
+            highDeltaPctLimit = 40.0,
+            sourceLabel = "Linux stat(2) / SuSFS susfs4ksu",
+            sourceUrl = "https://gitlab.com/simonpunk/susfs4ksu"
         ),
         MetricSpec(
             key = "vfs_open_close_ns",
@@ -173,9 +226,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.08,
             requiresRoot = false,
-            description = "Latensi buka-tutup file sistem read-only. Menangkap overhead LSM/SELinux hook, OverlayFS copy-up check, dan SuSFS open hook.",
-            formula = "median(t_close - t_open) dengan RAII UniqueFd (0 FD leak)",
-            source = "Linux openat(2), close(2), Linux Security Modules (LSM/SELinux)"
+            description = "Read-only openat()+close() cycle on a system file. Measures LSM/SELinux permission checks, OverlayFS open path, and kernel open hooks.",
+            formula = "median(t_close - t_open) with RAII UniqueFd (0 FD leaks)",
+            normalOverheadRange = "Stock: ~1500-6000 ns | Normal delta: < +12% | High: > +30%",
+            normalDeltaPctLimit = 12.0,
+            highDeltaPctLimit = 30.0,
+            sourceLabel = "Linux openat(2) man-page",
+            sourceUrl = "https://man7.org/linux/man-pages/man2/openat.2.html"
         ),
         MetricSpec(
             key = "vfs_getdents64_ns",
@@ -185,9 +242,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.10,
             requiresRoot = false,
-            description = "Latensi enumerasi direktori /system/bin lewat raw syscall SYS_getdents64. Mengukur overhead merged directory OverlayFS dan filter filldir64 SuSFS.",
-            formula = "median(full directory scan ns via SYS_getdents64)",
-            source = "Linux getdents64(2), fs/readdir.c (filldir64), OverlayFS merged dir, SuSFS sus_path readdir filter"
+            description = "Full enumeration of /system/bin using raw SYS_getdents64. Measures OverlayFS merged-directory cost and SuSFS filldir64 entry filtering.",
+            formula = "median(full directory scan ns via syscall(SYS_getdents64))",
+            normalOverheadRange = "Normal delta: +2% to +15% | High: > +30%",
+            normalDeltaPctLimit = 15.0,
+            highDeltaPctLimit = 30.0,
+            sourceLabel = "Linux getdents64(2) man-page",
+            sourceUrl = "https://man7.org/linux/man-pages/man2/getdents64.2.html"
         ),
         MetricSpec(
             key = "proc_maps_read_us",
@@ -197,9 +258,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.08,
             requiresRoot = false,
-            description = "Waktu baca penuh /proc/self/maps. Meningkat bila VMA bertambah (Zygisk/LSPosed) atau ada filter sus_maps di kernel.",
-            formula = "median(full sequential read /proc/self/maps) dalam mikrodetik",
-            source = "Linux proc(5) /proc/[pid]/maps (Documentation/filesystems/proc.rst), SuSFS sus_maps"
+            description = "Full sequential read time of /proc/self/maps. Scales with total VMA count (Zygisk/LSPosed injections) and kernel sus_maps filtering.",
+            formula = "median(full sequential read /proc/self/maps in microseconds)",
+            normalOverheadRange = "Normal delta: < +15% | High: > +35%",
+            normalDeltaPctLimit = 15.0,
+            highDeltaPctLimit = 35.0,
+            sourceLabel = "Linux Kernel /proc Documentation",
+            sourceUrl = "https://docs.kernel.org/filesystems/proc.html"
         ),
         MetricSpec(
             key = "proc_mountinfo_read_us",
@@ -209,9 +274,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.08,
             requiresRoot = false,
-            description = "Waktu baca penuh /proc/self/mountinfo sebagai non-root UID. Mengukur overhead jumlah mount point, bind/overlayfs, dan filter sus_mount / try_umount.",
-            formula = "median(full sequential read /proc/self/mountinfo) dalam mikrodetik",
-            source = "Linux proc(5) /proc/[pid]/mountinfo, fs/proc_namespace.c, SuSFS sus_mount & try_umount"
+            description = "Full read time of /proc/self/mountinfo from unprivileged UID. Reflects mount table depth, OverlayFS/bind layers, and sus_mount/try_umount filtering.",
+            formula = "median(full sequential read /proc/self/mountinfo in microseconds)",
+            normalOverheadRange = "Normal delta: -10% to +20% (umount can reduce time) | High: > +40%",
+            normalDeltaPctLimit = 20.0,
+            highDeltaPctLimit = 40.0,
+            sourceLabel = "Linux proc(5) mountinfo Specification",
+            sourceUrl = "https://man7.org/linux/man-pages/man5/proc.5.html"
         ),
         MetricSpec(
             key = "hook_jni_noop_ns",
@@ -221,9 +290,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.06,
             requiresRoot = false,
-            description = "Latensi pemanggilan native JNI noop. Mendeteksi overhead trampoline ART/JNI atau instrumentasi Zygisk/LSPosed.",
-            formula = "median(batch_ns / 100) [System.nanoTime()] setelah JIT warmup",
-            source = "AOSP ART Runtime & JNI Invocation Specification"
+            description = "Latency of an empty JNI native transition. Sensitive to ART/JNI trampoline instrumentation from Zygisk or LSPosed.",
+            formula = "median(batch_ns / 100) via System.nanoTime() after JIT warmup",
+            normalOverheadRange = "Stock: ~15-60 ns | Normal delta: < +15% | High: > +35%",
+            normalDeltaPctLimit = 15.0,
+            highDeltaPctLimit = 35.0,
+            sourceLabel = "AOSP Android Runtime (ART) Docs",
+            sourceUrl = "https://source.android.com/docs/core/runtime"
         ),
         MetricSpec(
             key = "hook_art_reflect_ns",
@@ -233,9 +306,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.05,
             requiresRoot = false,
-            description = "Latensi Method.invoke() di ART dibandingkan direct call. Sensitif terhadap hook ART method table (LSPosed / LSPlant / Pine).",
-            formula = "median(batch_ns / 50) untuk Method.invoke() setelah warmup",
-            source = "AOSP ART java.lang.reflect.Method, LSPlant / Xposed ART hooking model"
+            description = "Latency of Method.invoke() dispatch in ART. Sensitive to ART method-table hooking frameworks (LSPosed, LSPlant, Pine).",
+            formula = "median(batch_ns / 50) for Method.invoke() after JIT warmup",
+            normalOverheadRange = "Normal delta: +5% to +25% with LSPosed | High: > +45%",
+            normalDeltaPctLimit = 25.0,
+            highDeltaPctLimit = 45.0,
+            sourceLabel = "LSPlant ART Hooking Framework",
+            sourceUrl = "https://github.com/LSPosed/LSPlant"
         ),
         MetricSpec(
             key = "hook_binder_ipc_us",
@@ -245,9 +322,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.07,
             requiresRoot = false,
-            description = "Latensi transaksi Binder ke system_server (getPackageInfo self). Menangkap overhead modul LSPosed/system_server hook atau HMA/hide-applist.",
-            formula = "median(t1 - t0) dalam mikrodetik untuk 40 panggilan getPackageInfo()",
-            source = "AOSP Binder IPC & PackageManagerService (system_server)"
+            description = "Round-trip Binder IPC latency to system_server via getPackageInfo(self). Directly exposes system_server LSPosed hooks or app-list hiding modules.",
+            formula = "median(t1 - t0 in microseconds) across 40 calls after warmup",
+            normalOverheadRange = "Normal delta: +5% to +25% | High: > +50%",
+            normalDeltaPctLimit = 25.0,
+            highDeltaPctLimit = 50.0,
+            sourceLabel = "AOSP Binder IPC Architecture",
+            sourceUrl = "https://source.android.com/docs/core/architecture/hidl/binder-ipc"
         ),
         MetricSpec(
             key = "hook_plt_faccessat_ratio",
@@ -257,9 +338,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.04,
             requiresRoot = false,
-            description = "Rasio latensi libc faccessat() dibanding raw syscall(SYS_faccessat). Rasio >> 1.0 mengindikasikan userspace PLT/GOT atau inline hook pada libc.",
+            description = "Ratio of Bionic libc faccessat() latency to raw syscall(SYS_faccessat). Separates userspace PLT/inline hooks (ratio >> 1.2x) from kernel hooks (ratio ~1.0x).",
             formula = "median(libc_faccessat_ns) / median(raw_SYS_faccessat_ns)",
-            source = "Linux syscall(2), Bionic libc ELF PLT/GOT ABI, Dobby/ShadowHook/Zygisk PLT hooks"
+            normalOverheadRange = "Normal: 0.95x-1.20x (delta < +15%) | High: > +30%",
+            normalDeltaPctLimit = 15.0,
+            highDeltaPctLimit = 30.0,
+            sourceLabel = "Linux syscall(2) man-page",
+            sourceUrl = "https://man7.org/linux/man-pages/man2/syscall.2.html"
         ),
         MetricSpec(
             key = "mem_self_pss_kb",
@@ -269,9 +354,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.05,
             requiresRoot = false,
-            description = "Proportional Set Size (PSS) proses aplikasi ini sendiri. Kenaikan PSS mencerminkan library tambahan yang terinjeksi ke tiap proses app (Zygisk/LSPosed).",
-            formula = "Pss dari /proc/self/smaps_rollup (fallback sum Pss dari /proc/self/smaps di kernel 4.14)",
-            source = "Linux proc(5) /proc/[pid]/smaps_rollup & /proc/[pid]/smaps"
+            description = "Proportional Set Size (PSS) of this unprivileged app process. Growth reflects per-app injected libraries from Zygisk/LSPosed.",
+            formula = "Pss from /proc/self/smaps_rollup (fallback sum of /proc/self/smaps for Linux 4.14)",
+            normalOverheadRange = "Zygisk: +300-3000 KB (< +10%) | High: > +20%",
+            normalDeltaPctLimit = 10.0,
+            highDeltaPctLimit = 20.0,
+            sourceLabel = "Android Memory Management Overview",
+            sourceUrl = "https://developer.android.com/topic/performance/memory-overview"
         ),
         MetricSpec(
             key = "mem_self_vmas",
@@ -281,9 +370,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = false,
-            description = "Jumlah Virtual Memory Areas di /proc/self/maps. Bertambah saat modul Zygisk/LSPosed memetakan library/trampoline ke setiap app.",
-            formula = "count(lines in /proc/self/maps)",
-            source = "Linux proc(5) /proc/[pid]/maps"
+            description = "Total Virtual Memory Areas in /proc/self/maps. Increases when modules map shared libraries or RWX trampolines into every app.",
+            formula = "count(non-empty lines in /proc/self/maps)",
+            normalOverheadRange = "Zygisk normal: +5 to +40 VMAs (< +8%) | High: > +15%",
+            normalDeltaPctLimit = 8.0,
+            highDeltaPctLimit = 15.0,
+            sourceLabel = "Linux proc(5) /proc/[pid]/maps",
+            sourceUrl = "https://man7.org/linux/man-pages/man5/proc.5.html"
         ),
         MetricSpec(
             key = "mem_visible_mounts",
@@ -293,9 +386,13 @@ object MetricCatalog {
             direction = Direction.INFO_ONLY,
             compositeWeight = 0.0,
             requiresRoot = false,
-            description = "Jumlah mount yang terlihat proses non-root. Berguna mengecek efektivitas umount/sus_mount serta jumlah overlayfs aktif.",
-            formula = "count(lines in /proc/self/mountinfo)",
-            source = "Linux proc(5) /proc/[pid]/mountinfo"
+            description = "Mount entries visible to an unprivileged app UID. Verifies OverlayFS depth and whether umount/sus_mount properly hides root mounts.",
+            formula = "count(non-empty lines in /proc/self/mountinfo)",
+            normalOverheadRange = "Informational (fewer exposed root mounts is cleaner)",
+            normalDeltaPctLimit = 25.0,
+            highDeltaPctLimit = 50.0,
+            sourceLabel = "Linux proc(5) mountinfo",
+            sourceUrl = "https://docs.kernel.org/filesystems/proc.html"
         ),
         MetricSpec(
             key = "cpu_kernel_ratio_pct",
@@ -305,9 +402,29 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.05,
             requiresRoot = false,
-            description = "Persentase waktu CPU di kernel mode (ru_stime) selama probe. Hook kernel (SuSFS/KSU/OverlayFS) meningkatkan proporsi stime.",
-            formula = "(ru_stime_us / (ru_utime_us + ru_stime_us)) * 100",
-            source = "POSIX getrusage(2) RUSAGE_SELF"
+            description = "Share of CPU time spent in kernel mode (ru_stime) during the native probe. Kernel VFS/procfs hooks shift work from user to kernel mode.",
+            formula = "(delta_ru_stime / (delta_ru_utime + delta_ru_stime)) * 100",
+            normalOverheadRange = "Normal delta: < +10% relative | High: > +25% relative",
+            normalDeltaPctLimit = 10.0,
+            highDeltaPctLimit = 25.0,
+            sourceLabel = "POSIX / Linux getrusage(2)",
+            sourceUrl = "https://man7.org/linux/man-pages/man2/getrusage.2.html"
+        ),
+        MetricSpec(
+            key = "cpu_involuntary_csw",
+            title = "Involuntary Context Switches",
+            unit = "csw",
+            category = MetricCategory.CPU,
+            direction = Direction.INFO_ONLY,
+            compositeWeight = 0.0,
+            requiresRoot = false,
+            description = "Number of forced preemptions (ru_nivcsw) during the native probe. High values signal background scheduler contention.",
+            formula = "ru_nivcsw_end - ru_nivcsw_start via getrusage(RUSAGE_SELF)",
+            normalOverheadRange = "Idle device: < 50 csw | High contention: > 200 csw",
+            normalDeltaPctLimit = 50.0,
+            highDeltaPctLimit = 100.0,
+            sourceLabel = "Linux getrusage(2) ru_nivcsw",
+            sourceUrl = "https://man7.org/linux/man-pages/man2/getrusage.2.html"
         ),
         MetricSpec(
             key = "mem_kernel_slab_kb",
@@ -317,9 +434,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.04,
             requiresRoot = true,
-            description = "Total RAM kernel Slab (dentry, inode, mount, KSU/SuSFS structures). Memperlihatkan overhead memori di level kernel.",
-            formula = "Field Slab: pada /proc/meminfo (beserta breakdown SReclaimable & SUnreclaim)",
-            source = "Linux Documentation/filesystems/proc.rst (/proc/meminfo)"
+            description = "Total kernel Slab allocation (dentry, inode, mount, KSU/SuSFS objects). Tracks kernel-space RAM overhead directly.",
+            formula = "Slab field from /proc/meminfo (with SReclaimable & SUnreclaim breakdown)",
+            normalOverheadRange = "SuSFS/KSU normal: +0.5-6 MB (< +8%) | High: > +18%",
+            normalDeltaPctLimit = 8.0,
+            highDeltaPctLimit = 18.0,
+            sourceLabel = "Linux Kernel /proc/meminfo Docs",
+            sourceUrl = "https://docs.kernel.org/filesystems/proc.html"
         ),
         MetricSpec(
             key = "mem_zygote_pss_kb",
@@ -329,9 +450,13 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.04,
             requiresRoot = true,
-            description = "Total PSS proses zygote64/zygote. Overhead Zygisk, ReZygisk, ZygiskNext, dan LSPosed terlihat langsung di sini dan berlipat pada semua app hasil fork.",
-            formula = "sum(Pss KB) dari /proc/<zygote_pid>/smaps_rollup (fallback /proc/<pid>/smaps)",
-            source = "AOSP Zygote process model, Linux /proc/[pid]/smaps_rollup"
+            description = "Combined PSS of zygote64/zygote. Overhead from ReZygisk, ZygiskNext, Magisk Zygisk, and LSPosed accumulates here and propagates to forked apps.",
+            formula = "sum(Pss KB) from /proc/<zygote_pid>/smaps_rollup (or smaps fallback)",
+            normalOverheadRange = "Zygisk: +1.5-12 MB (< +10%) | LSPosed: +4-20 MB | High: > +20%",
+            normalDeltaPctLimit = 10.0,
+            highDeltaPctLimit = 20.0,
+            sourceLabel = "AOSP Zygote & Android Memory Docs",
+            sourceUrl = "https://developer.android.com/topic/performance/memory-overview"
         ),
         MetricSpec(
             key = "mem_system_server_pss_kb",
@@ -341,33 +466,45 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = true,
-            description = "PSS proses system_server. Sensitif terhadap modul LSPosed yang meng-hook framework/system_server.",
-            formula = "Pss KB dari /proc/<system_server_pid>/smaps_rollup (fallback smaps)",
-            source = "AOSP system_server, Linux /proc/[pid]/smaps_rollup"
+            description = "PSS of system_server. Sensitive to LSPosed modules hooking Android system framework services.",
+            formula = "Pss KB from /proc/<system_server_pid>/smaps_rollup (or smaps fallback)",
+            normalOverheadRange = "LSPosed normal: +5-35 MB (< +12%) | High: > +25%",
+            normalDeltaPctLimit = 12.0,
+            highDeltaPctLimit = 25.0,
+            sourceLabel = "Linux /proc/[pid]/smaps_rollup",
+            sourceUrl = "https://docs.kernel.org/filesystems/proc.html"
         ),
         MetricSpec(
             key = "boot_completed_ms",
-            title = "Boot to boot_completed",
+            title = "Boot to sys.boot_completed",
             unit = "ms",
             category = MetricCategory.BOOT,
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = true,
-            description = "Total waktu boot dari kernel start hingga sys.boot_completed=1 (dari Root Module Collector atau properti ro.boottime.*).",
-            formula = "uptime_ms saat sys.boot_completed=1 (CLOCK_BOOTTIME / /proc/uptime)",
-            source = "Linux /proc/uptime, AOSP init ro.boottime.*, Magisk/KSU/APatch boot lifecycle"
+            description = "Monotonic boot duration from kernel start to sys.boot_completed=1 (captured by zero-daemon aom-collector or ro.boottime.* fallback).",
+            formula = "uptime_ms at sys.boot_completed=1 via /proc/uptime",
+            normalOverheadRange = "Single module: +20-250 ms | Multi-module: +0.3-3 s (< +10%) | High: > +20%",
+            normalDeltaPctLimit = 10.0,
+            highDeltaPctLimit = 20.0,
+            sourceLabel = "Linux /proc/uptime & KernelSU/Magisk Boot Stages",
+            sourceUrl = "https://kernelsu.org/guide/module.html"
         ),
         MetricSpec(
             key = "boot_post_fs_data_ms",
-            title = "Module Phase: post-fs-data",
+            title = "Blocking Stage: post-fs-data",
             unit = "ms",
             category = MetricCategory.BOOT,
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = true,
-            description = "Timestamp fase post-fs-data. Fase blocking; skrip modul & SuSFS yang berat di sini memperlambat seluruh proses boot.",
-            formula = "uptime_ms pada hook post-fs-data.sh (Root Module Collector)",
-            source = "Magisk / KernelSU / APatch post-fs-data blocking boot stage"
+            description = "Monotonic timestamp at post-fs-data.sh. Because this stage blocks Android init, slow module or SuSFS scripts here delay total boot linearly.",
+            formula = "uptime_ms captured in post-fs-data.sh by aom-collector",
+            normalOverheadRange = "SuSFS/module normal: +50-500 ms (< +12%) | High: > +25%",
+            normalDeltaPctLimit = 12.0,
+            highDeltaPctLimit = 25.0,
+            sourceLabel = "Magisk Module Boot Lifecycle Guide",
+            sourceUrl = "https://topjohnwu.github.io/Magisk/guides.html"
         ),
         MetricSpec(
             key = "cold_start_ms",
@@ -377,11 +514,70 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = true,
-            description = "Median TotalTime cold-start aplikasi target (am force-stop + am start -W, 3 run). Mengukur dampak nyata end-to-end ke pengguna.",
-            formula = "median(TotalTime ms) dari 3 run am start -W",
-            source = "AOSP ActivityManagerShellCommand (am start -W TotalTime)"
+            description = "Median TotalTime for 3 forced cold starts (am force-stop + am start -W). Measures real user-perceived launch overhead.",
+            formula = "median(TotalTime ms) across 3 runs of am start -W",
+            normalOverheadRange = "Zygisk: +10-60 ms | LSPosed: +30-150 ms (< +12%) | High: > +25%",
+            normalDeltaPctLimit = 12.0,
+            highDeltaPctLimit = 25.0,
+            sourceLabel = "Android App Startup Time Official Docs",
+            sourceUrl = "https://developer.android.com/topic/performance/vitals/launch-time"
         )
     )
 
     val byKey: Map<String, MetricSpec> = all.associateBy { it.key }
+
+    val stackReferences: List<StackReferenceBand> = listOf(
+        StackReferenceBand(
+            layer = "Single Mount / Script Module",
+            normalRange = "VFS < +5%, Slab < +2 MB, Boot +20-250 ms, Zygote ~0 KB",
+            elevatedThreshold = "VFS > +12% or Boot > +800 ms",
+            primaryMetrics = "vfs_stat_existing_ns, boot_post_fs_data_ms, mem_kernel_slab_kb",
+            notes = "Simple OverlayFS / bind-mount modules add negligible runtime cost unless they stack deep directories."
+        ),
+        StackReferenceBand(
+            layer = "SuSFS (sus_path / sus_mount / sus_kstat / sus_maps)",
+            normalRange = "stat(probe) +3% to +25%, getdents64 +2% to +15%, mountinfo -10% to +20%, Slab +0.5-6 MB, post-fs-data +50-500 ms",
+            elevatedThreshold = "stat(probe) > +40%, getdents64 > +30%, or stime% > +10 pp",
+            primaryMetrics = "vfs_stat_sus_paths_ns, vfs_getdents64_ns, proc_mountinfo_read_us, cpu_kernel_ratio_pct, mem_kernel_slab_kb",
+            notes = "Must be measured from unprivileged app UID (>= 10000). Excessive sus_path entries cause high VFS scan cost."
+        ),
+        StackReferenceBand(
+            layer = "Zygisk (ReZygisk / ZygiskNext / Magisk Zygisk)",
+            normalRange = "Zygote PSS +1.5-12 MB, App PSS +0.3-3 MB, VMAs +5-40, PLT ratio 1.00-1.25x, Cold-Start +10-60 ms",
+            elevatedThreshold = "Zygote PSS > +20 MB or Cold-Start > +120 ms",
+            primaryMetrics = "mem_zygote_pss_kb, mem_self_pss_kb, mem_self_vmas, hook_plt_faccessat_ratio, cold_start_ms",
+            notes = "Zygote PSS overhead is amortized across forked apps via Copy-on-Write; Private_Dirty grows per app."
+        ),
+        StackReferenceBand(
+            layer = "LSPosed + Active ART Hooks",
+            normalRange = "Zygote PSS +4-20 MB, system_server PSS +5-35 MB, ART/JNI +5-35%, Binder IPC +5-30%, Cold-Start +30-150 ms",
+            elevatedThreshold = "Binder IPC > +50%, system_server PSS > +60 MB, or Cold-Start > +250 ms",
+            primaryMetrics = "hook_art_reflect_ns, hook_jni_noop_ns, hook_binder_ipc_us, mem_system_server_pss_kb, cold_start_ms",
+            notes = "Heavy hot-path hooks inside system_server (e.g., PackageManager/AMS) dominate Binder latency."
+        ),
+        StackReferenceBand(
+            layer = "Multi-Module Stack (5-15 Modules)",
+            normalRange = "Composite < +15%, Boot +0.3-3.0 s, Interaction ADDITIVE or minor SUPER-LINEAR",
+            elevatedThreshold = "Composite > +25% or strong SUPER-LINEAR interaction",
+            primaryMetrics = "Composite Index + Multi-Module Interaction (Delta_combined - sum(Delta_i))",
+            notes = "Super-linear spikes indicate chained hooks, mount depth contention, or cache/TLB thrashing."
+        )
+    )
+
+    val usefulLinks: List<UsefulLink> = listOf(
+        UsefulLink("Linux Kernel /proc Documentation", "Kernel", "https://docs.kernel.org/filesystems/proc.html", "Authoritative reference for /proc/meminfo, smaps_rollup, maps, and mountinfo."),
+        UsefulLink("Linux OverlayFS Documentation", "Kernel", "https://docs.kernel.org/filesystems/overlayfs.html", "Explains merged-directory lookup and copy-up semantics used by root module mounts."),
+        UsefulLink("Linux CPUFreq & Thermal Sysfs", "Kernel", "https://docs.kernel.org/admin-guide/pm/cpufreq.html", "Official documentation for CPU scaling governors and thermal zones."),
+        UsefulLink("Linux Syscall Man Pages (man7.org)", "POSIX/Linux", "https://man7.org/linux/man-pages/man2/clock_gettime.2.html", "Specifications for clock_gettime(2), stat(2), openat(2), getdents64(2), and getrusage(2)."),
+        UsefulLink("Android Runtime (ART) & Memory Docs", "AOSP", "https://source.android.com/docs/core/runtime", "Official AOSP runtime, JNI, and memory accounting references."),
+        UsefulLink("Android App Startup Time Guide", "AOSP", "https://developer.android.com/topic/performance/vitals/launch-time", "Official guide to cold-start measurement (TotalTime / WaitTime via am start -W)."),
+        UsefulLink("KernelSU Module Lifecycle", "Root", "https://kernelsu.org/guide/module.html", "Official KernelSU module boot stages (post-fs-data, service, boot-completed) and umount."),
+        UsefulLink("Magisk Developer Guides", "Root", "https://topjohnwu.github.io/Magisk/guides.html", "Official Magisk boot process, magic mount, and module structure documentation."),
+        UsefulLink("APatch Documentation", "Root", "https://github.com/bmax121/APatch", "KernelPatch-based root manager and module runtime reference."),
+        UsefulLink("SuSFS for KernelSU (susfs4ksu)", "SuSFS", "https://gitlab.com/simonpunk/susfs4ksu", "Upstream SuSFS kernel patchset and ksu_susfs CLI documentation."),
+        UsefulLink("ReZygisk & ZygiskNext", "Zygisk", "https://github.com/PerformanC/ReZygisk", "Open-source Zygisk implementation and architecture reference."),
+        UsefulLink("LSPosed & LSPlant", "Hooks", "https://github.com/LSPosed/LSPlant", "ART hooking engine behind LSPosed and modern Xposed modules."),
+        UsefulLink("Hyndman & Fan (1996) Quantiles", "Statistics", "https://doi.org/10.1080/00031305.1996.10473566", "Definition of Type-7 quantile interpolation used for median/P95/P99."),
+        UsefulLink("Leys et al. (2013) Robust MAD Scale", "Statistics", "https://doi.org/10.1016/j.jesp.2013.03.013", "Justification for MAD and 1.4826 robust scale estimator over mean/SD.")
+    )
 }
