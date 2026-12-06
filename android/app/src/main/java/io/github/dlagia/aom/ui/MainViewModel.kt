@@ -15,7 +15,9 @@ import io.github.dlagia.aom.model.RunMode
 import io.github.dlagia.aom.storage.ExportFormat
 import io.github.dlagia.aom.storage.LogExporter
 import io.github.dlagia.aom.storage.SnapshotStore
+import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,13 +27,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 data class UiState(
     val isRunning: Boolean = false,
     val progress: Float = 0f,
     val statusText: String = "Ready to measure Non-Root, Root, SuSFS, Zygisk, and Hook overhead.",
     val preCheck: LivePreCheck? = null,
+    val preCheckUseRoot: Boolean = false,
+    val isCheckingPreCheck: Boolean = false,
     val snapshots: List<BenchmarkSnapshot> = emptyList(),
     val latestSnapshot: BenchmarkSnapshot? = null,
     val selectedMode: RunMode = RunMode.AUTO,
@@ -72,21 +75,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
     private var activeJob: Job? = null
+    private var preCheckJob: Job? = null
+    private val preCheckSeq = AtomicLong(0L)
 
     init {
         reloadSnapshots()
         refreshPreCheck()
     }
 
-    fun refreshPreCheck() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val check = EnvironmentAudit.runLivePreCheck(appContext)
-            _uiState.update { it.copy(preCheck = check) }
+    fun refreshPreCheck(useRootOverride: Boolean? = null) {
+        val useRoot = useRootOverride ?: _uiState.value.preCheckUseRoot
+        val seq = preCheckSeq.incrementAndGet()
+        preCheckJob?.cancel()
+        _uiState.update { it.copy(isCheckingPreCheck = true) }
+        preCheckJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val check = EnvironmentAudit.runLivePreCheck(appContext, useRoot = useRoot)
+                if (preCheckSeq.get() == seq) {
+                    _uiState.update { it.copy(preCheck = check, isCheckingPreCheck = false) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (preCheckSeq.get() == seq) {
+                    _uiState.update { it.copy(isCheckingPreCheck = false) }
+                }
+            }
         }
     }
 
+    fun setPreCheckUseRoot(enabled: Boolean) {
+        _uiState.update { it.copy(preCheckUseRoot = enabled) }
+        refreshPreCheck(useRootOverride = enabled)
+    }
+
+    fun reportUiError(message: String) {
+        _uiState.update { it.copy(lastError = message, exportMessage = null) }
+    }
+
     fun setMode(mode: RunMode) {
-        _uiState.update { it.copy(selectedMode = mode) }
+        val nextPreCheckRoot = when (mode) {
+            RunMode.ROOT_FULL -> true
+            RunMode.NON_ROOT_ONLY -> false
+            RunMode.AUTO -> _uiState.value.preCheckUseRoot
+        }
+        val rootToggleChanged = nextPreCheckRoot != _uiState.value.preCheckUseRoot
+        _uiState.update { it.copy(selectedMode = mode, preCheckUseRoot = nextPreCheckRoot) }
+        if (rootToggleChanged) {
+            refreshPreCheck(useRootOverride = nextPreCheckRoot)
+        }
     }
 
     fun setLabel(label: String) {
@@ -146,6 +183,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 withContext(Dispatchers.IO) { store.save(snap) }
                 val all = withContext(Dispatchers.IO) { store.loadAll() }
+                val enableRootPreCheck = _uiState.value.preCheckUseRoot ||
+                    (snap.environment.rootUsed && mode != RunMode.NON_ROOT_ONLY)
                 _uiState.update { state ->
                     state.copy(
                         isRunning = false,
@@ -154,11 +193,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         snapshots = all,
                         latestSnapshot = snap,
                         labelInput = "",
+                        preCheckUseRoot = enableRootPreCheck,
                         compareBaselineId = state.compareBaselineId ?: all.lastOrNull()?.id,
                         compareTargetId = snap.id
                     )
                 }
-                refreshPreCheck()
+                refreshPreCheck(useRootOverride = enableRootPreCheck)
             } catch (_: CancellationException) {
                 _uiState.update {
                     it.copy(isRunning = false, progress = 0f, statusText = "Benchmark cancelled.")
@@ -186,11 +226,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             store.delete(id)
             val all = store.loadAll()
             _uiState.update { state ->
+                val nextTarget = if (state.compareTargetId == id) all.firstOrNull()?.id else state.compareTargetId
+                val nextBaseline = if (state.compareBaselineId == id) {
+                    all.lastOrNull { it.id != nextTarget }?.id ?: all.firstOrNull()?.id
+                } else {
+                    state.compareBaselineId
+                }
                 state.copy(
                     snapshots = all,
                     latestSnapshot = if (state.latestSnapshot?.id == id) all.firstOrNull() else state.latestSnapshot,
-                    compareBaselineId = if (state.compareBaselineId == id) all.lastOrNull()?.id else state.compareBaselineId,
-                    compareTargetId = if (state.compareTargetId == id) all.firstOrNull()?.id else state.compareTargetId,
+                    compareBaselineId = nextBaseline,
+                    compareTargetId = nextTarget,
                     multiBaselineId = if (state.multiBaselineId == id) null else state.multiBaselineId,
                     multiSingleIds = state.multiSingleIds - id,
                     multiCombinedId = if (state.multiCombinedId == id) null else state.multiCombinedId
@@ -329,6 +375,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         activeJob?.cancel()
+        preCheckJob?.cancel()
         super.onCleared()
     }
 }

@@ -8,8 +8,16 @@ import android.os.Build
 import android.os.Process
 import io.github.dlagia.aom.model.EnvironmentInfo
 import io.github.dlagia.aom.model.LivePreCheck
+import io.github.dlagia.aom.model.PreCheckStatus
 import java.io.File
 import java.util.Locale
+
+data class RootPreCheckSensors(
+    val rootGranted: Boolean = false,
+    val cpuTempC: Double? = null,
+    val loadAvg1m: Double? = null,
+    val cpuGovernor: String? = null
+)
 
 data class RootAuditExtras(
     val rootManager: String = "None / Non-Root",
@@ -55,29 +63,100 @@ object EnvironmentAudit {
         return if (res.ok) res.stdout.trim().takeIf { it.isNotBlank() } else null
     }
 
+    private const val THERMAL_ZONE_SCAN_LIMIT = 80
+
+    private fun isCpuThermalType(typeLower: String): Boolean {
+        return typeLower.contains("cpu") ||
+            typeLower.contains("soc") ||
+            typeLower.contains("tsens") ||
+            typeLower.contains("mtktscpu") ||
+            typeLower.contains("cluster")
+    }
+
     fun readCpuTempC(useRoot: Boolean): Double? {
-        for (idx in 0..12) {
-            val typeFile = File("/sys/class/thermal/thermal_zone$idx/type")
-            val tempFile = File("/sys/class/thermal/thermal_zone$idx/temp")
-            val type = runCatching { typeFile.readText().trim().lowercase() }.getOrNull() ?: continue
-            if (type.contains("cpu") || type.contains("soc") || type.contains("tsens") || type.contains("mtktscpu")) {
-                val parsed = runCatching { ProcParsers.parseThermalMilliC(tempFile.readText()) }.getOrNull()
-                if (parsed != null) return parsed
+        val thermalRoot = File("/sys/class/thermal")
+        val zones = runCatching {
+            thermalRoot.listFiles { f -> f.isDirectory && f.name.startsWith("thermal_zone") }
+                ?.sortedBy { it.name.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE }
+                ?.take(THERMAL_ZONE_SCAN_LIMIT)
+        }.getOrNull()
+
+        if (!zones.isNullOrEmpty()) {
+            for (zoneDir in zones) {
+                val type = runCatching { File(zoneDir, "type").readText().trim().lowercase(Locale.US) }
+                    .getOrNull() ?: continue
+                if (isCpuThermalType(type)) {
+                    val parsed = runCatching {
+                        ProcParsers.parseThermalMilliC(File(zoneDir, "temp").readText())
+                    }.getOrNull()
+                    if (parsed != null) return parsed
+                }
+            }
+        } else {
+            for (idx in 0..24) {
+                val typeFile = File("/sys/class/thermal/thermal_zone$idx/type")
+                val tempFile = File("/sys/class/thermal/thermal_zone$idx/temp")
+                val type = runCatching { typeFile.readText().trim().lowercase(Locale.US) }
+                    .getOrNull() ?: continue
+                if (isCpuThermalType(type)) {
+                    val parsed = runCatching { ProcParsers.parseThermalMilliC(tempFile.readText()) }
+                        .getOrNull()
+                    if (parsed != null) return parsed
+                }
             }
         }
         if (!useRoot) return null
-        val cmd = """
+        return readPreCheckSensorsViaRoot().cpuTempC
+    }
+
+    fun parseRootPreCheckOutput(stdout: String): RootPreCheckSensors {
+        var uid: String? = null
+        var loadAvg1m: Double? = null
+        var cpuGovernor: String? = null
+        var cpuTempC: Double? = null
+
+        for (line in stdout.lineSequence()) {
+            val eq = line.indexOf('=')
+            if (eq <= 0) continue
+            val key = line.substring(0, eq).trim()
+            val value = line.substring(eq + 1).trim()
+            when (key) {
+                "UID" -> uid = value
+                "LOAD" -> if (loadAvg1m == null) loadAvg1m = ProcParsers.parseLoadAvg1m(value)
+                "GOV" -> if (cpuGovernor == null && value.isNotBlank()) cpuGovernor = value
+                "TEMP_CAND", "TEMP" -> if (cpuTempC == null) {
+                    cpuTempC = ProcParsers.parseThermalMilliC(value)
+                }
+            }
+        }
+
+        return RootPreCheckSensors(
+            rootGranted = uid == "0",
+            cpuTempC = cpuTempC,
+            loadAvg1m = loadAvg1m,
+            cpuGovernor = cpuGovernor
+        )
+    }
+
+    fun readPreCheckSensorsViaRoot(): RootPreCheckSensors {
+        val script = """
+            echo "UID=${'$'}(id -u 2>/dev/null)"
+            echo "LOAD=${'$'}(cat /proc/loadavg 2>/dev/null | head -n 1 | tr -d '\r\n')"
+            echo "GOV=${'$'}(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null | head -n 1 | tr -d '\r\n')"
             for z in /sys/class/thermal/thermal_zone*; do
+                [ -d "${'$'}z" ] || continue
                 t=${'$'}(cat "${'$'}z/type" 2>/dev/null)
                 case "${'$'}t" in
-                    *cpu*|*CPU*|*soc*|*tsens*|*mtktscpu*)
-                        cat "${'$'}z/temp" 2>/dev/null && exit 0
+                    *cpu*|*CPU*|*soc*|*SOC*|*tsens*|*TSENS*|*mtktscpu*|*cluster*|*CLUSTER*)
+                        cand=${'$'}(cat "${'$'}z/temp" 2>/dev/null | head -n 1 | tr -d '\r\n')
+                        [ -n "${'$'}cand" ] && echo "TEMP_CAND=${'$'}cand"
                         ;;
                 esac
             done
         """.trimIndent()
-        val res = SafeSuExecutor.runSu(cmd, 3000L)
-        return if (res.ok) ProcParsers.parseThermalMilliC(res.stdout) else null
+        val res = SafeSuExecutor.runSu(script, 3500L)
+        if (!res.ok) return RootPreCheckSensors()
+        return parseRootPreCheckOutput(res.stdout)
     }
 
     fun readBatteryPct(context: Context): Int? {
@@ -90,32 +169,95 @@ object EnvironmentAudit {
         }.getOrNull()
     }
 
-    fun runLivePreCheck(context: Context): LivePreCheck {
-        val temp = readCpuTempC(useRoot = false)
-        val load = readLoadAvg1m()
-        val battery = readBatteryPct(context)
-        val gov = readCpuGovernor(useRoot = false)
-        // Non-invasive hint: avoids unsolicited Superuser popups when running Non-Root mode.
-        val rootHint = SafeSuExecutor.hasSuBinaryHint()
-
+    fun evaluatePreCheck(
+        rootHint: Boolean,
+        rootRequested: Boolean,
+        rootUsed: Boolean,
+        cpuTempC: Double?,
+        loadAvg1m: Double?,
+        batteryPct: Int?,
+        cpuGovernor: String?
+    ): LivePreCheck {
         val issues = mutableListOf<String>()
-        if (temp != null && temp >= 44.0) issues += "CPU hot (${"%.1fC".format(Locale.US, temp)})"
-        if (load != null && load >= 3.5) issues += "High load (${"%.2f".format(Locale.US, load)})"
-        if (battery != null && battery < 20) issues += "Low battery ($battery%)"
-        if (gov == "powersave") issues += "Powersave governor active"
+        if (cpuTempC != null && cpuTempC >= 44.0) {
+            issues += "CPU hot (${"%.1fC".format(Locale.US, cpuTempC)})"
+        }
+        if (loadAvg1m != null && loadAvg1m >= 3.5) {
+            issues += "High load (${"%.2f".format(Locale.US, loadAvg1m)})"
+        }
+        if (batteryPct != null && batteryPct < 20) {
+            issues += "Low battery ($batteryPct%)"
+        }
+        if (cpuGovernor == "powersave") {
+            issues += "Powersave governor active"
+        }
+
+        val allCoreSensorsMissing = cpuTempC == null && loadAvg1m == null && cpuGovernor == null
+        val someCoreSensorsMissing = cpuTempC == null || loadAvg1m == null || cpuGovernor == null
+
+        val status = when {
+            issues.isNotEmpty() -> PreCheckStatus.CAUTION
+            allCoreSensorsMissing -> PreCheckStatus.UNVERIFIED
+            else -> PreCheckStatus.READY
+        }
+
+        val advice = when (status) {
+            PreCheckStatus.CAUTION ->
+                "Wait before measuring: ${issues.joinToString(" | ")}. Target: Temp < 44C, Load < 3.5, Battery >= 20%."
+            PreCheckStatus.UNVERIFIED -> when {
+                rootRequested && !rootUsed ->
+                    "Root access denied or unavailable. Grant su in Magisk/KernelSU/APatch, or switch Root toggle off for Non-Root mode."
+                rootRequested && rootUsed ->
+                    "Root active, but this kernel does not expose standard CPU thermal/load/governor paths. Let device stay cool and idle before measuring."
+                else ->
+                    "Sensors blocked by SELinux in Non-Root mode. Enable the Root toggle below (or Root Full mode) to read CPU Temp, Load1m, and Governor."
+            }
+            PreCheckStatus.READY -> if (someCoreSensorsMissing) {
+                "Readable sensors look cool and idle (target: Temp < 44C, Load < 3.5). Some fields are N/A on this kernel/mode."
+            } else {
+                "Device is cool and idle — ready for clean A/B benchmarking (target: Temp < 44C, Load < 3.5)."
+            }
+        }
 
         return LivePreCheck(
-            rootAvailable = rootHint,
+            rootAvailable = rootHint || rootUsed,
+            rootRequested = rootRequested,
+            rootUsed = rootUsed,
+            cpuTempC = cpuTempC,
+            loadAvg1m = loadAvg1m,
+            batteryPct = batteryPct,
+            cpuGovernor = cpuGovernor,
+            status = status,
+            readyForBenchmark = status == PreCheckStatus.READY,
+            advice = advice
+        )
+    }
+
+    fun runLivePreCheck(context: Context, useRoot: Boolean = false): LivePreCheck {
+        var temp = readCpuTempC(useRoot = false)
+        var load = readLoadAvg1m()
+        val battery = readBatteryPct(context)
+        var gov = readCpuGovernor(useRoot = false)
+        // Non-invasive hint: avoids unsolicited Superuser popups when Root toggle is off.
+        val rootHint = SafeSuExecutor.hasSuBinaryHint()
+        var rootUsed = false
+
+        if (useRoot) {
+            val rootSensors = readPreCheckSensorsViaRoot()
+            rootUsed = rootSensors.rootGranted
+            if (temp == null) temp = rootSensors.cpuTempC
+            if (load == null) load = rootSensors.loadAvg1m
+            if (gov == null) gov = rootSensors.cpuGovernor
+        }
+
+        return evaluatePreCheck(
+            rootHint = rootHint,
+            rootRequested = useRoot,
+            rootUsed = rootUsed,
             cpuTempC = temp,
             loadAvg1m = load,
             batteryPct = battery,
-            cpuGovernor = gov,
-            readyForBenchmark = issues.isEmpty(),
-            advice = if (issues.isEmpty()) {
-                "Device is cool and idle — ready for clean A/B benchmarking (target: Temp < 44C, Load < 3.5)."
-            } else {
-                "Wait before measuring: ${issues.joinToString(" | ")}. Target: Temp < 44C, Load < 3.5, Battery >= 20%."
-            }
+            cpuGovernor = gov
         )
     }
 
@@ -202,16 +344,6 @@ object EnvironmentAudit {
 
             LOADAVG=${'$'}(cat /proc/loadavg 2>/dev/null | head -n 1 | tr -d '\r\n')
             GOV=${'$'}(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null | head -n 1 | tr -d '\r\n')
-            TEMP=""
-            for z in /sys/class/thermal/thermal_zone*; do
-                t=${'$'}(cat "${'$'}z/type" 2>/dev/null)
-                case "${'$'}t" in
-                    *cpu*|*CPU*|*soc*|*tsens*|*mtktscpu*)
-                        TEMP=${'$'}(cat "${'$'}z/temp" 2>/dev/null | head -n 1 | tr -d '\r\n')
-                        [ -n "${'$'}TEMP" ] && break
-                        ;;
-                esac
-            done
 
             echo "RM=${'$'}RM"
             echo "SUS=${'$'}SUS_VER"
@@ -224,17 +356,35 @@ object EnvironmentAudit {
             echo "COL=${'$'}COL"
             echo "LOAD=${'$'}LOADAVG"
             echo "GOV=${'$'}GOV"
-            echo "TEMP=${'$'}TEMP"
+            for z in /sys/class/thermal/thermal_zone*; do
+                [ -d "${'$'}z" ] || continue
+                t=${'$'}(cat "${'$'}z/type" 2>/dev/null)
+                case "${'$'}t" in
+                    *cpu*|*CPU*|*soc*|*SOC*|*tsens*|*TSENS*|*mtktscpu*|*cluster*|*CLUSTER*)
+                        cand=${'$'}(cat "${'$'}z/temp" 2>/dev/null | head -n 1 | tr -d '\r\n')
+                        [ -n "${'$'}cand" ] && echo "TEMP_CAND=${'$'}cand"
+                        ;;
+                esac
+            done
         """.trimIndent()
 
         val res = SafeSuExecutor.runSu(script, 5000L)
         if (!res.ok) return RootAuditExtras()
 
         val kv = HashMap<String, String>()
+        var parsedTempC: Double? = null
         for (line in res.stdout.lineSequence()) {
             val eq = line.indexOf('=')
             if (eq > 0) {
-                kv[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
+                val key = line.substring(0, eq).trim()
+                val value = line.substring(eq + 1).trim()
+                if (key == "TEMP_CAND") {
+                    if (parsedTempC == null) {
+                        parsedTempC = ProcParsers.parseThermalMilliC(value)
+                    }
+                } else {
+                    kv[key] = value
+                }
             }
         }
         val susVer = kv["SUS"] ?: "none"
@@ -250,7 +400,7 @@ object EnvironmentAudit {
             zygiskModuleCount = kv["MZ"]?.toIntOrNull() ?: 0,
             collectorInstalled = kv["COL"] == "1",
             loadAvg1m = kv["LOAD"]?.let { ProcParsers.parseLoadAvg1m(it) },
-            cpuTempC = kv["TEMP"]?.let { ProcParsers.parseThermalMilliC(it) },
+            cpuTempC = parsedTempC ?: kv["TEMP"]?.let { ProcParsers.parseThermalMilliC(it) },
             cpuGovernor = kv["GOV"]?.takeIf { it.isNotBlank() }
         )
     }

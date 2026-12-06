@@ -67,37 +67,50 @@ object SafeSuExecutor {
 
     private fun runProcess(cmd: List<String>, timeoutMs: Long): CommandResult {
         var process: Process? = null
+        var outThread: Thread? = null
+        var errThread: Thread? = null
         return try {
-            process = ProcessBuilder(cmd).start()
-            runCatching { process.outputStream.close() }
+            val proc = ProcessBuilder(cmd).start()
+            process = proc
+            runCatching { proc.outputStream.close() }
 
             val stdoutRef = AtomicReference("")
             val stderrRef = AtomicReference("")
 
-            val outThread = thread(start = true, isDaemon = true, name = "aom-stdout") {
-                stdoutRef.set(readBounded(process.inputStream, MAX_OUTPUT_BYTES))
+            val stdoutWorker = thread(start = true, isDaemon = true, name = "aom-stdout") {
+                stdoutRef.set(readBounded(proc.inputStream, MAX_OUTPUT_BYTES))
             }
-            val errThread = thread(start = true, isDaemon = true, name = "aom-stderr") {
-                stderrRef.set(readBounded(process.errorStream, MAX_OUTPUT_BYTES / 4))
+            val stderrWorker = thread(start = true, isDaemon = true, name = "aom-stderr") {
+                stderrRef.set(readBounded(proc.errorStream, MAX_OUTPUT_BYTES / 4))
             }
+            outThread = stdoutWorker
+            errThread = stderrWorker
 
-            val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
-                process.destroyForcibly()
+                proc.destroyForcibly()
                 // Close pipes before joining so blocked reader threads exit immediately.
-                runCatching { process.inputStream.close() }
-                runCatching { process.errorStream.close() }
+                runCatching { proc.inputStream.close() }
+                runCatching { proc.errorStream.close() }
             }
 
-            outThread.join(1000L)
-            errThread.join(1000L)
+            stdoutWorker.join(1000L)
+            stderrWorker.join(1000L)
 
-            val code = if (finished) process.exitValue() else -1
+            val code = if (finished) proc.exitValue() else -1
             CommandResult(
                 exitCode = code,
                 stdout = stdoutRef.get(),
                 stderr = stderrRef.get(),
                 timedOut = !finished
+            )
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            CommandResult(
+                exitCode = -1,
+                stdout = "",
+                stderr = "interrupted",
+                timedOut = false
             )
         } catch (e: Exception) {
             CommandResult(
@@ -107,14 +120,17 @@ object SafeSuExecutor {
                 timedOut = false
             )
         } finally {
-            if (process != null) {
-                runCatching { process.inputStream.close() }
-                runCatching { process.errorStream.close() }
-                runCatching { process.outputStream.close() }
-                if (process.isAlive) {
-                    process.destroyForcibly()
+            process?.let { proc ->
+                if (proc.isAlive) {
+                    proc.destroyForcibly()
                 }
+                runCatching { proc.inputStream.close() }
+                runCatching { proc.errorStream.close() }
+                runCatching { proc.outputStream.close() }
             }
+            // Ensure reader threads exit promptly on cancellation/error paths too.
+            outThread?.let { t -> if (t.isAlive) runCatching { t.join(500L) } }
+            errThread?.let { t -> if (t.isAlive) runCatching { t.join(500L) } }
         }
     }
 

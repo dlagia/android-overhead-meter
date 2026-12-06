@@ -48,6 +48,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -74,6 +75,7 @@ import io.github.dlagia.aom.model.MetricCategory
 import io.github.dlagia.aom.model.MetricMeasurement
 import io.github.dlagia.aom.model.MetricSpec
 import io.github.dlagia.aom.model.OverheadSeverity
+import io.github.dlagia.aom.model.PreCheckStatus
 import io.github.dlagia.aom.model.RunMode
 import io.github.dlagia.aom.model.RunQuality
 import io.github.dlagia.aom.model.Significance
@@ -130,6 +132,8 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
         pendingFormat = format
         runCatching {
             saveDocumentLauncher.launch(format)
+        }.onFailure { e ->
+            vm.reportUiError("Unable to open file picker: ${e.message ?: "no document provider"}")
         }
     }
 
@@ -142,6 +146,8 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, "Share Overhead Report"))
+        }.onFailure { e ->
+            vm.reportUiError("Unable to share file: ${e.message ?: "no share handler"}")
         }
     }
 
@@ -158,7 +164,10 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
                 title = { Text("Android Overhead Meter") },
                 actions = {
                     if (tab == 0) {
-                        IconButton(onClick = vm::refreshPreCheck) {
+                        IconButton(
+                            onClick = { vm.refreshPreCheck() },
+                            enabled = !state.isCheckingPreCheck
+                        ) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh device stability check")
                         }
                     }
@@ -242,37 +251,71 @@ private fun MeasureTab(
         val pre = state.preCheck
         if (pre != null) {
             item {
+                val preContainerColor = when (pre.status) {
+                    PreCheckStatus.READY -> MaterialTheme.colorScheme.secondaryContainer
+                    PreCheckStatus.UNVERIFIED -> MaterialTheme.colorScheme.surfaceVariant
+                    PreCheckStatus.CAUTION -> MaterialTheme.colorScheme.errorContainer
+                }
+                val preIcon = when (pre.status) {
+                    PreCheckStatus.READY -> Icons.Default.CheckCircle
+                    PreCheckStatus.UNVERIFIED -> Icons.Default.Info
+                    PreCheckStatus.CAUTION -> Icons.Default.Warning
+                }
+                val rootLabel = when {
+                    pre.rootUsed -> "Active"
+                    pre.rootRequested -> "Denied"
+                    pre.rootAvailable -> "Off (su found)"
+                    else -> "Off"
+                }
                 Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (pre.readyForBenchmark) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.errorContainer
-                        }
-                    ),
+                    colors = CardDefaults.cardColors(containerColor = preContainerColor),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(10.dp).fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = if (pre.readyForBenchmark) Icons.Default.CheckCircle else Icons.Default.Warning,
-                            contentDescription = null
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(imageVector = preIcon, contentDescription = null)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Stability Pre-Check: ${pre.status.name}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    if (state.isCheckingPreCheck) {
+                                        "Reading stability sensors..."
+                                    } else {
+                                        "Root: $rootLabel | Temp: ${pre.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | Load1m: ${pre.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | Gov: ${pre.cpuGovernor ?: "N/A"} | Bat: ${pre.batteryPct?.let { "$it%" } ?: "N/A"}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(pre.advice, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Text(
-                                if (pre.readyForBenchmark) "Stability Pre-Check: READY" else "Stability Pre-Check: CAUTION",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
+                                "Read Temp / Load / Gov with Root (su)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
                             )
-                            Text(
-                                "su binary: ${if (pre.rootAvailable) "Found" else "None"} | Temp: ${pre.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | Load1m: ${pre.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | Gov: ${pre.cpuGovernor ?: "N/A"} | Bat: ${pre.batteryPct?.let { "$it%" } ?: "N/A"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace
+                            Switch(
+                                checked = state.preCheckUseRoot,
+                                onCheckedChange = vm::setPreCheckUseRoot,
+                                enabled = !state.isRunning && !state.isCheckingPreCheck
                             )
-                            Text(pre.advice, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

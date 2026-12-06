@@ -24,10 +24,15 @@ class SnapshotStore(context: Context) {
         val safeId = sanitizeId(snapshot.id)
         val target = File(snapshotsDir, "$safeId.json")
         val tmp = File(snapshotsDir, "$safeId.json.tmp")
-        tmp.writeText(toJson(snapshot).toString(2))
-        if (!tmp.renameTo(target)) {
-            target.writeText(tmp.readText())
-            tmp.delete()
+        try {
+            tmp.writeText(toJson(snapshot).toString(2))
+            if (!tmp.renameTo(target)) {
+                target.writeText(tmp.readText())
+            }
+        } finally {
+            if (tmp.exists()) {
+                runCatching { tmp.delete() }
+            }
         }
     }
 
@@ -205,23 +210,23 @@ class SnapshotStore(context: Context) {
                 val stats = sObj?.let {
                     SampleStats(
                         count = it.optInt("count", 0),
-                        min = it.optDouble("min", 0.0),
-                        p25 = it.optDouble("p25", 0.0),
-                        median = it.optDouble("median", 0.0),
-                        p75 = it.optDouble("p75", 0.0),
-                        p95 = it.optDouble("p95", 0.0),
-                        p99 = it.optDouble("p99", 0.0),
-                        max = it.optDouble("max", 0.0),
-                        mean = it.optDouble("mean", 0.0),
-                        iqr = it.optDouble("iqr", 0.0),
-                        mad = it.optDouble("mad", 0.0),
-                        robustSigma = it.optDouble("robustSigma", 0.0),
-                        robustCvPct = it.optDouble("robustCvPct", 0.0)
+                        min = finiteOrZero(it.optDouble("min", 0.0)),
+                        p25 = finiteOrZero(it.optDouble("p25", 0.0)),
+                        median = finiteOrZero(it.optDouble("median", 0.0)),
+                        p75 = finiteOrZero(it.optDouble("p75", 0.0)),
+                        p95 = finiteOrZero(it.optDouble("p95", 0.0)),
+                        p99 = finiteOrZero(it.optDouble("p99", 0.0)),
+                        max = finiteOrZero(it.optDouble("max", 0.0)),
+                        mean = finiteOrZero(it.optDouble("mean", 0.0)),
+                        iqr = finiteOrZero(it.optDouble("iqr", 0.0)),
+                        mad = finiteOrZero(it.optDouble("mad", 0.0)),
+                        robustSigma = finiteOrZero(it.optDouble("robustSigma", 0.0)),
+                        robustCvPct = finiteOrZero(it.optDouble("robustCvPct", 0.0))
                     )
                 }
                 metrics[k] = MetricMeasurement(
                     key = mObj.optString("key", k),
-                    value = mObj.optDouble("value", 0.0),
+                    value = finiteOrZero(mObj.optDouble("value", 0.0)),
                     stats = stats,
                     detail = mObj.optString("detail", "")
                 )

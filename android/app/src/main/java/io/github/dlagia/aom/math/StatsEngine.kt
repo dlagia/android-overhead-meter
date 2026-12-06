@@ -105,7 +105,12 @@ object StatsEngine {
 
         if (!env.rootUsed) {
             score -= 10
-            reasons += "Non-Root capture: CPU temp, 1m load, root stack, and boot metrics were not audited."
+            val missingSensors = env.cpuTempC == null || env.loadAvg1m == null
+            reasons += if (missingSensors) {
+                "Non-Root capture: CPU temp, 1m load, root stack, and boot metrics were not audited."
+            } else {
+                "Non-Root capture: root stack, kernel slab, and boot metrics were not audited."
+            }
         }
 
         if (snapshot.openFdsBefore >= 0 && snapshot.openFdsAfter > snapshot.openFdsBefore + 12) {

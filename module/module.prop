@@ -1,6 +1,6 @@
 id=aom_collector
 name=Android Overhead Meter Collector
-version=v1.3.0
-versionCode=130
+version=v1.3.1
+versionCode=131
 author=dlagia
 description=Zero-daemon, zero-mount boot-phase & SuSFS/module snapshot collector for Android Overhead Meter (Magisk/KernelSU/APatch).

@@ -18,12 +18,12 @@ Clear, step-by-step instructions to install **Android Overhead Meter (AOM)** cle
 Download the latest release assets from [GitHub Releases](https://github.com/dlagia/android-overhead-meter/releases):
 1. `AndroidOverheadMeter-release.apk` (required — works in both Non-Root and Root modes)
 2. `SHA256SUMS.txt` (checksums for APK verification)
-3. `aom-collector-v1.3.0.zip` + `aom-collector-v1.3.0.zip.sha256` (optional — only needed for rooted boot-phase `post-fs-data` / `service` / `boot_completed` timing)
+3. `aom-collector-v1.3.1.zip` + `aom-collector-v1.3.1.zip.sha256` (optional — only needed for rooted boot-phase `post-fs-data` / `service` / `boot_completed` timing)
 
 Verify checksums in Termux or on PC before installing:
 ```sh
 sha256sum -c SHA256SUMS.txt
-sha256sum -c aom-collector-v1.3.0.zip.sha256
+sha256sum -c aom-collector-v1.3.1.zip.sha256
 ```
 
 ---
@@ -53,7 +53,7 @@ adb install -r AndroidOverheadMeter-release.apk
    > **Note on SuSFS / Umount Testing**: Because AOM's native C++17 VFS/procfs probes run inside the unprivileged APK process (`uid >= 10000`) and only invoke one-shot `su` for system audits, granting superuser in KSU/APatch can exempt the app from KSU's default `umount modules` behavior. To test **pure non-root app UID under SuSFS/umount**, keep AOM *without* superuser (or run `NON ROOT ONLY` while `umount` is active for AOM), then compare snapshots!
 3. **(Optional) Install the Zero-Daemon Boot Collector Module**:
    - Open Magisk / KernelSU / KernelSU-Next / APatch -> **Modules** -> **Install from storage**.
-   - Select `aom-collector-v1.3.0.zip` and confirm flash.
+   - Select `aom-collector-v1.3.1.zip` and confirm flash.
    - **Reboot once** so `post-fs-data.sh`, `service.sh`, and `boot-completed.sh` record boot timestamps to `/data/adb/aom/boot_snapshot.json`.
 4. **Verify Installation**:
    - Wait 2–3 minutes after reboot, open AOM, and run a benchmark in **`AUTO`** mode.

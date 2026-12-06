@@ -105,12 +105,21 @@ data class UsefulLink(
     val summary: String
 )
 
+enum class PreCheckStatus {
+    READY,
+    CAUTION,
+    UNVERIFIED
+}
+
 data class LivePreCheck(
     val rootAvailable: Boolean,
+    val rootRequested: Boolean = false,
+    val rootUsed: Boolean = false,
     val cpuTempC: Double?,
     val loadAvg1m: Double?,
     val batteryPct: Int?,
     val cpuGovernor: String?,
+    val status: PreCheckStatus = PreCheckStatus.READY,
     val readyForBenchmark: Boolean,
     val advice: String
 )
