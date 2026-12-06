@@ -8,12 +8,17 @@ Follow these procedures to obtain clean, reproducible, low-noise overhead measur
 
 1. Wait **2–3 minutes** after reboot so media indexing, DexOpt, and boot broadcasts settle.
 2. Check the **Stability Pre-Check** banner at the top of the **Measure** tab:
-   - Status shows **`READY`**
-   - CPU temperature `< 42°C` (disconnect fast charging)
-   - 1-minute load average `< 2.5`
-   - Battery `> 25%` (Battery Saver off)
+   - If `Temp / Load1m / Gov` show `N/A` (`UNVERIFIED`), SELinux is blocking unprivileged reads. Enable **`Read Temp / Load / Gov with Root (su)`** inside the pre-check card (or select **`ROOT FULL`**) to read live sensors cleanly.
+   - Status shows **`READY`** (and after capture, check **`Run Quality: CLEAN`**)
+   - CPU temperature `< 44°C` (disconnect fast charging)
+   - 1-minute load average `< 3.5`
+   - Battery `>= 20%` (Battery Saver off)
    - Same CPU governor between Baseline A and Target B (e.g., `schedutil`)
-3. Keep conditions identical between Baseline A and Target B.
+3. Choose the right run mode:
+   - **`AUTO`**: measures all Non-Root + Root metrics (SuSFS, Mount Mode, Kernel Slab, Zygote/system_server PSS, Boot phases) without leaving the app.
+   - **`NON ROOT ONLY`**: never invokes `su`; measures unprivileged App UID metrics only.
+   - **`ROOT FULL`**: adds **Cold-Start (`cold_start_ms`)** by force-stopping and launching the target app (default: `com.android.settings/.Settings`) 3 times on screen to measure full Zygote -> Zygisk -> LSPosed -> VFS launch cost, then automatically returns to AOM.
+4. Keep conditions identical between Baseline A and Target B.
 
 ---
 

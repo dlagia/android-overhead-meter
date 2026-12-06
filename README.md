@@ -42,6 +42,27 @@ Measures and isolates real-world latency, memory, VFS, procfs, boot, and CPU ove
 
 ---
 
+## Run Modes, Cold-Start & Quick FAQ
+
+### Which Run Mode Should I Use?
+| Mode | Root (`su`) | Opens Another App? | Best For |
+|---|---|---|---|
+| **`AUTO`** *(Recommended)* | Used if granted | No (stays in AOM) | Fast daily/A/B benchmarks covering VFS, procfs, PLT, JNI, ART, Binder, SuSFS, Mount Mode, Slab, Zygote, `system_server`, and Boot phases. |
+| **`NON ROOT ONLY`** | Never called | No (stays in AOM) | Stock/unrooted baseline or pure unprivileged App UID probing. |
+| **`ROOT FULL`** | Required | Yes (3x Cold-Start, then returns to AOM) | Full Root audit **plus** real-world app **Cold-Start (`cold_start_ms`)** timing. |
+
+### Quick FAQ
+- **What is Cold-Start (`cold_start_ms`) and why does `ROOT FULL` open Settings?**
+  Cold-Start measures the real-world time to launch an app from a completely stopped state (`am force-stop` + `am start -W`, repeated 3 times, median reported). Every cold launch traverses the full stack: **Zygote fork -> Zygisk module load -> LSPosed hooks -> SuSFS/OverlayFS/NoMount VFS lookups -> first rendered frame**. The default target is `com.android.settings/.Settings`, so Settings opens 3 times on screen and AOM automatically returns to the foreground when finished. Use **`AUTO`** if you want to skip Cold-Start.
+- **Why do `Temp`, `Load1m`, and `Gov` show `N/A` at the top?**
+  On modern Android (SELinux enforcing), unprivileged apps are blocked from reading `/sys/class/thermal/*`, `/proc/loadavg`, and `scaling_governor`. AOM avoids unsolicited `su` popups on launch and marks the banner **`UNVERIFIED`**. Flip the **`Read Temp / Load / Gov with Root (su)`** switch inside the Stability Pre-Check card (or select **`ROOT FULL`**) to read live sensors via a single-shot `su` call.
+- **How do I read the units and why is `vfs_getdents64` much larger than `stat()`?**
+  - Time: `1,000 ns = 1 us` | `1,000 us = 1 ms` | `1,000 ms = 1 s` (lower is faster).
+  - Memory: `1,024 KB = 1 MB` (lower uses less RAM).
+  - `vfs_stat_*` checks **1 single file** (~1–3 us), whereas `vfs_getdents64` scans an **entire system directory** (~200+ entries in `/system/fonts` in one pass, ~100–300 us = 0.1–0.3 ms). Both are normal; always compare **A/B Delta %** on the same device while cool and idle (`Run Quality: CLEAN`).
+
+---
+
 ## Expected Normal Overhead (Quick Summary)
 
 > Absolute latency depends on SoC, kernel, and ROM. Always evaluate **delta (%) against your own device's Baseline A**. Detailed per-metric bands are in [docs/REFERENCE_RANGES.md](docs/REFERENCE_RANGES.md).
