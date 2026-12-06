@@ -261,6 +261,43 @@ object EnvironmentAudit {
         )
     }
 
+    fun classifyMountMode(
+        metamoduleId: String?,
+        rootManager: String,
+        nomountKernelActive: Boolean,
+        moduleOverlayCount: Int,
+        stockRomOverlayCount: Int
+    ): String {
+        val meta = metamoduleId?.trim()?.takeIf { it.isNotBlank() && it != "none" }
+        val metaLower = meta?.lowercase(Locale.US)
+        val engine = when {
+            metaLower != null && metaLower.contains("nomount") -> "NoMount"
+            metaLower != null && metaLower.contains("hybrid") ->
+                if (metaLower == "meta-hybrid" || metaLower == "hybrid_mount") "Meta-Hybrid" else "Meta-Hybrid ($meta)"
+            metaLower != null && metaLower.contains("magic") ->
+                if (metaLower.contains("meta")) "Meta-Magic Mount" else "Magic Mount ($meta)"
+            metaLower != null && metaLower.contains("mountify") -> "Mountify"
+            metaLower != null && metaLower.contains("overlay") -> "Meta-OverlayFS"
+            metaLower != null && metaLower.contains("bind") -> "Meta-Bind ($meta)"
+            meta != null -> "Metamodule ($meta)"
+            nomountKernelActive -> "NoMount"
+            moduleOverlayCount > 0 -> "OverlayFS"
+            rootManager == "Magisk" -> "Magisk Magic Mount"
+            else -> "Standard / Bind Mount"
+        }
+
+        return when {
+            moduleOverlayCount > 0 && stockRomOverlayCount > 0 ->
+                "$engine ($moduleOverlayCount mod overlay, $stockRomOverlayCount ROM stock)"
+            moduleOverlayCount > 0 ->
+                "$engine ($moduleOverlayCount mod overlay)"
+            stockRomOverlayCount > 0 ->
+                "$engine (0 mod overlay, $stockRomOverlayCount ROM stock)"
+            engine == "NoMount" -> "NoMount (Active)"
+            else -> engine
+        }
+    }
+
     fun collectRootAudit(): RootAuditExtras {
         val script = """
             RM="Unknown"
@@ -308,9 +345,20 @@ object EnvironmentAudit {
             MOD_EN=0
             MOD_ZYG=0
             NM_ACTIVE=0
+            META_ID=""
             if [ -e /sys/fs/nomount ] || [ -e /proc/nomount ] || [ -e /dev/nomount ] || grep -qi 'nomount' /proc/mounts 2>/dev/null; then
                 NM_ACTIVE=1
             fi
+            if [ -d /data/adb/metamodule ] && [ ! -f /data/adb/metamodule/disable ] && [ ! -f /data/adb/metamodule/remove ]; then
+                if [ -f /data/adb/metamodule/module.prop ]; then
+                    META_ID=${'$'}(grep '^id=' /data/adb/metamodule/module.prop 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r\n')
+                fi
+                if [ -z "${'$'}META_ID" ]; then
+                    RESOLVED_META=${'$'}(readlink -f /data/adb/metamodule 2>/dev/null || true)
+                    [ -n "${'$'}RESOLVED_META" ] && META_ID="${'$'}{RESOLVED_META##*/}"
+                fi
+            fi
+            FALLBACK_MOUNT_ID=""
             if [ -d /data/adb/modules ]; then
                 for m in /data/adb/modules/*; do
                     [ -d "${'$'}m" ] || continue
@@ -320,24 +368,24 @@ object EnvironmentAudit {
                         if [ -d "${'$'}m/zygisk" ]; then
                             MOD_ZYG=${'$'}((MOD_ZYG + 1))
                         fi
-                        case "${'$'}{m##*/}" in
-                            *nomount*|*NoMount*|*NOMOUNT*) NM_ACTIVE=1 ;;
+                        m_base="${'$'}{m##*/}"
+                        if [ -z "${'$'}META_ID" ] && [ -f "${'$'}m/module.prop" ] && grep -qiE '^metamodule=(1|true|yes)${'$'}' "${'$'}m/module.prop" 2>/dev/null; then
+                            META_ID=${'$'}(grep '^id=' "${'$'}m/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r\n')
+                            [ -z "${'$'}META_ID" ] && META_ID="${'$'}m_base"
+                        fi
+                        case "${'$'}m_base" in
+                            *nomount*|*NoMount*|*NOMOUNT*)
+                                NM_ACTIVE=1
+                                [ -z "${'$'}FALLBACK_MOUNT_ID" ] && FALLBACK_MOUNT_ID="${'$'}m_base"
+                                ;;
+                            *mountify*|*Mountify*|*meta-overlay*|*meta_overlay*|*meta-hybrid*|*meta_hybrid*|*hybrid_mount*|*magic_mount*|*magic-mount*)
+                                [ -z "${'$'}FALLBACK_MOUNT_ID" ] && FALLBACK_MOUNT_ID="${'$'}m_base"
+                                ;;
                         esac
                     fi
                 done
             fi
-
-            OV_CNT=${'$'}(grep -c ' overlay ' /proc/mounts 2>/dev/null || true)
-            [ -z "${'$'}OV_CNT" ] && OV_CNT=0
-            if [ "${'$'}NM_ACTIVE" = "1" ] && [ "${'$'}OV_CNT" -gt 0 ] 2>/dev/null; then
-                MNT_MODE="NoMount + OverlayFS (${'$'}OV_CNT mounts)"
-            elif [ "${'$'}NM_ACTIVE" = "1" ]; then
-                MNT_MODE="NoMount (Active)"
-            elif [ "${'$'}OV_CNT" -gt 0 ] 2>/dev/null; then
-                MNT_MODE="OverlayFS (${'$'}OV_CNT mounts)"
-            else
-                MNT_MODE="Standard / Bind Mount"
-            fi
+            [ -z "${'$'}META_ID" ] && META_ID="${'$'}FALLBACK_MOUNT_ID"
 
             COL=0
             [ -f /data/adb/aom/boot_snapshot.json ] && COL=1
@@ -349,13 +397,17 @@ object EnvironmentAudit {
             echo "SUS=${'$'}SUS_VER"
             echo "ZYG=${'$'}ZYGISK"
             echo "LSP=${'$'}LSP"
-            echo "MNT=${'$'}MNT_MODE"
+            echo "META=${'$'}META_ID"
+            echo "NM=${'$'}NM_ACTIVE"
             echo "MT=${'$'}MOD_TOTAL"
             echo "ME=${'$'}MOD_EN"
             echo "MZ=${'$'}MOD_ZYG"
             echo "COL=${'$'}COL"
             echo "LOAD=${'$'}LOADAVG"
             echo "GOV=${'$'}GOV"
+            grep ' overlay ' /proc/mounts 2>/dev/null | head -n 80 | while IFS= read -r ovl; do
+                echo "OV_LINE=${'$'}ovl"
+            done
             for z in /sys/class/thermal/thermal_zone*; do
                 [ -d "${'$'}z" ] || continue
                 t=${'$'}(cat "${'$'}z/type" 2>/dev/null)
@@ -372,29 +424,39 @@ object EnvironmentAudit {
         if (!res.ok) return RootAuditExtras()
 
         val kv = HashMap<String, String>()
+        val overlayLines = StringBuilder()
         var parsedTempC: Double? = null
         for (line in res.stdout.lineSequence()) {
             val eq = line.indexOf('=')
             if (eq > 0) {
                 val key = line.substring(0, eq).trim()
                 val value = line.substring(eq + 1).trim()
-                if (key == "TEMP_CAND") {
-                    if (parsedTempC == null) {
+                when (key) {
+                    "TEMP_CAND" -> if (parsedTempC == null) {
                         parsedTempC = ProcParsers.parseThermalMilliC(value)
                     }
-                } else {
-                    kv[key] = value
+                    "OV_LINE" -> overlayLines.appendLine(value)
+                    else -> kv[key] = value
                 }
             }
         }
+        val rmName = kv["RM"] ?: "Unknown"
         val susVer = kv["SUS"] ?: "none"
+        val ovBreakdown = ProcParsers.classifyOverlayMounts(overlayLines.toString())
+        val mountMode = classifyMountMode(
+            metamoduleId = kv["META"],
+            rootManager = rmName,
+            nomountKernelActive = kv["NM"] == "1",
+            moduleOverlayCount = ovBreakdown.moduleOverlayCount,
+            stockRomOverlayCount = ovBreakdown.stockRomOverlayCount
+        )
         return RootAuditExtras(
-            rootManager = kv["RM"] ?: "Unknown",
+            rootManager = rmName,
             susfsStatus = if (susVer == "none") "Not detected" else "Active / Detected",
             susfsVersion = susVer,
             zygiskEngine = kv["ZYG"] ?: "None",
             lsposedStatus = kv["LSP"] ?: "None",
-            mountMode = kv["MNT"] ?: "Unknown",
+            mountMode = mountMode,
             moduleCount = kv["MT"]?.toIntOrNull() ?: 0,
             enabledModuleCount = kv["ME"]?.toIntOrNull() ?: 0,
             zygiskModuleCount = kv["MZ"]?.toIntOrNull() ?: 0,

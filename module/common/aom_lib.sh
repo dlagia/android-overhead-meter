@@ -138,31 +138,119 @@ aom_detect_zygisk_engine() {
     fi
 }
 
-aom_detect_mount_mode() {
-    nm_active=0
-    if [ -e /sys/fs/nomount ] || [ -e /proc/nomount ] || [ -e /dev/nomount ] || grep -qi 'nomount' /proc/mounts 2>/dev/null; then
-        nm_active=1
+aom_detect_metamodule() {
+    meta_id=""
+    if [ -d /data/adb/metamodule ] && [ ! -f /data/adb/metamodule/disable ] && [ ! -f /data/adb/metamodule/remove ]; then
+        if [ -f /data/adb/metamodule/module.prop ]; then
+            meta_id=$(grep '^id=' /data/adb/metamodule/module.prop 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r\n')
+        fi
+        if [ -z "$meta_id" ]; then
+            resolved_meta=$(readlink -f /data/adb/metamodule 2>/dev/null || true)
+            [ -n "$resolved_meta" ] && meta_id="${resolved_meta##*/}"
+        fi
     fi
-    if [ -d /data/adb/modules ]; then
+    fallback_id=""
+    if [ -z "$meta_id" ] && [ -d /data/adb/modules ]; then
         for m in /data/adb/modules/*; do
             [ -d "$m" ] || continue
             if [ ! -f "$m/disable" ] && [ ! -f "$m/remove" ]; then
-                case "${m##*/}" in
-                    *nomount*|*NoMount*|*NOMOUNT*) nm_active=1 ;;
+                m_base="${m##*/}"
+                if [ -f "$m/module.prop" ] && grep -qiE '^metamodule=(1|true|yes)$' "$m/module.prop" 2>/dev/null; then
+                    meta_id=$(grep '^id=' "$m/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r\n')
+                    [ -z "$meta_id" ] && meta_id="$m_base"
+                    break
+                fi
+                case "$m_base" in
+                    *nomount*|*NoMount*|*NOMOUNT*|*mountify*|*Mountify*|*meta-overlay*|*meta_overlay*|*meta-hybrid*|*meta_hybrid*|*hybrid_mount*|*magic_mount*|*magic-mount*)
+                        [ -z "$fallback_id" ] && fallback_id="$m_base"
+                        ;;
                 esac
             fi
         done
     fi
-    ov_cnt="$1"
-    [ -z "$ov_cnt" ] && ov_cnt=0
-    if [ "$nm_active" = "1" ] && [ "$ov_cnt" -gt 0 ] 2>/dev/null; then
-        printf '%s' "NoMount + OverlayFS (${ov_cnt} mounts)"
-    elif [ "$nm_active" = "1" ]; then
-        printf '%s' "NoMount (Active)"
-    elif [ "$ov_cnt" -gt 0 ] 2>/dev/null; then
-        printf '%s' "OverlayFS (${ov_cnt} mounts)"
+    [ -z "$meta_id" ] && meta_id="$fallback_id"
+    if [ -n "$meta_id" ]; then
+        printf '%s' "$meta_id"
     else
-        printf '%s' "Standard / Bind Mount"
+        printf '%s' "none"
+    fi
+}
+
+aom_count_overlay_mounts() {
+    mod_ov=0
+    rom_ov=0
+    if [ -r /proc/mounts ]; then
+        while IFS=' ' read -r m_src _m_dst m_type m_opts _m_rest; do
+            [ "$m_type" = "overlay" ] || continue
+            is_mod=0
+            case "$m_src" in
+                KSU|ksu|KSU_*|ksu_*|APatch|apatch|APatch_*|apatch_*|magisk|Magisk|magisk_*|*mountify*|*Mountify*|*meta-overlay*|*meta-hybrid*|*hybrid*)
+                    is_mod=1
+                    ;;
+            esac
+            if [ "$is_mod" = "0" ]; then
+                case "$m_opts" in
+                    */data/adb/*|*/debug_ramdisk/*|*/sbin/.magisk/*|*/dev/mountify*|*/mnt/vendor/ksu*|*/data/local/tmp/*|*modules/*)
+                        is_mod=1
+                        ;;
+                esac
+            fi
+            if [ "$is_mod" = "1" ]; then
+                mod_ov=$((mod_ov + 1))
+            else
+                rom_ov=$((rom_ov + 1))
+            fi
+        done < /proc/mounts
+    fi
+    printf '%s %s' "$mod_ov" "$rom_ov"
+}
+
+aom_detect_mount_mode() {
+    meta_id="$1"
+    rm_name="$2"
+    mod_ov="$3"
+    rom_ov="$4"
+    [ -z "$mod_ov" ] && mod_ov=0
+    [ -z "$rom_ov" ] && rom_ov=0
+
+    nm_kernel=0
+    if [ -e /sys/fs/nomount ] || [ -e /proc/nomount ] || [ -e /dev/nomount ] || grep -qi 'nomount' /proc/mounts 2>/dev/null; then
+        nm_kernel=1
+    fi
+
+    engine=""
+    if [ -n "$meta_id" ] && [ "$meta_id" != "none" ]; then
+        case "$meta_id" in
+            *nomount*|*NoMount*|*NOMOUNT*) engine="NoMount" ;;
+            meta-hybrid|hybrid_mount) engine="Meta-Hybrid" ;;
+            *hybrid*|*Hybrid*) engine="Meta-Hybrid ($meta_id)" ;;
+            *meta*magic*|*meta*Magic*) engine="Meta-Magic Mount" ;;
+            *magic*|*Magic*) engine="Magic Mount ($meta_id)" ;;
+            *mountify*|*Mountify*) engine="Mountify" ;;
+            *overlay*|*Overlay*) engine="Meta-OverlayFS" ;;
+            *bind*|*Bind*) engine="Meta-Bind ($meta_id)" ;;
+            *) engine="Metamodule ($meta_id)" ;;
+        esac
+    elif [ "$nm_kernel" = "1" ]; then
+        engine="NoMount"
+    elif [ "$mod_ov" -gt 0 ] 2>/dev/null; then
+        engine="OverlayFS"
+    elif [ "$rm_name" = "Magisk" ]; then
+        engine="Magisk Magic Mount"
+    else
+        engine="Standard / Bind Mount"
+    fi
+
+    if [ "$mod_ov" -gt 0 ] 2>/dev/null && [ "$rom_ov" -gt 0 ] 2>/dev/null; then
+        printf '%s' "${engine} (${mod_ov} mod overlay, ${rom_ov} ROM stock)"
+    elif [ "$mod_ov" -gt 0 ] 2>/dev/null; then
+        printf '%s' "${engine} (${mod_ov} mod overlay)"
+    elif [ "$rom_ov" -gt 0 ] 2>/dev/null; then
+        printf '%s' "${engine} (0 mod overlay, ${rom_ov} ROM stock)"
+    elif [ "$engine" = "NoMount" ]; then
+        printf '%s' "NoMount (Active)"
+    else
+        printf '%s' "$engine"
     fi
 }
 
@@ -172,19 +260,23 @@ aom_write_snapshot_json() {
 
     aom_read_state
 
-    rm_name=$(aom_json_escape "$(aom_detect_root_manager)")
+    rm_raw=$(aom_detect_root_manager)
+    rm_name=$(aom_json_escape "$rm_raw")
     sus_ver=$(aom_json_escape "$(aom_detect_susfs_version)")
     zyg_name=$(aom_json_escape "$(aom_detect_zygisk_engine)")
+    meta_raw=$(aom_detect_metamodule)
+    meta_name=$(aom_json_escape "$meta_raw")
     mod_counts=$(aom_count_modules)
     mod_total="${mod_counts%% *}"
     mod_enabled="${mod_counts##* }"
 
-    overlay_cnt=0
-    if [ -r /proc/mounts ]; then
-        overlay_cnt=$(grep -c ' overlay ' /proc/mounts 2>/dev/null || true)
-        [ -z "$overlay_cnt" ] && overlay_cnt=0
-    fi
-    mnt_mode=$(aom_json_escape "$(aom_detect_mount_mode "$overlay_cnt")")
+    ov_counts=$(aom_count_overlay_mounts)
+    mod_ov="${ov_counts%% *}"
+    rom_ov="${ov_counts##* }"
+    [ -z "$mod_ov" ] && mod_ov=0
+    [ -z "$rom_ov" ] && rom_ov=0
+    overlay_cnt=$((mod_ov + rom_ov))
+    mnt_mode=$(aom_json_escape "$(aom_detect_mount_mode "$meta_raw" "$rm_raw" "$mod_ov" "$rom_ov")")
 
     tmp_file="$AOM_JSON.tmp.$$"
     cat > "$tmp_file" <<EOF
@@ -195,10 +287,13 @@ aom_write_snapshot_json() {
   "root_manager": "$rm_name",
   "susfs_version": "$sus_ver",
   "zygisk_engine": "$zyg_name",
+  "metamodule": "$meta_name",
   "mount_mode": "$mnt_mode",
   "module_count": $mod_total,
   "enabled_module_count": $mod_enabled,
-  "overlay_mounts_at_boot": $overlay_cnt
+  "overlay_mounts_at_boot": $overlay_cnt,
+  "module_overlay_mounts_at_boot": $mod_ov,
+  "rom_overlay_mounts_at_boot": $rom_ov
 }
 EOF
     chmod 0644 "$tmp_file"

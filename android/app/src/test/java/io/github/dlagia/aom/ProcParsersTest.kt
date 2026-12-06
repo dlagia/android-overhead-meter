@@ -88,4 +88,22 @@ class ProcParsersTest {
         val propOut = "[ro.boottime.init]: [1200000000]\n[ro.boottime.zygote]: [8500000000]"
         assertEquals(8500.0, ProcParsers.parseBootTimePropsMs(propOut)!!, 1e-6)
     }
+
+    @Test
+    fun classifyOverlayMountsSeparatesModuleFromStockRomOverlays() {
+        val mounts = """
+            overlay /product/app overlay ro,seclabel,relatime,lowerdir=/mnt/vendor/mi_ext/product/app/:/product/app 0 0
+            overlay /system/framework overlay ro,seclabel,relatime,lowerdir=/product/pangu/system/framework/:/system/framework 0 0
+            overlay /my_product/app overlay ro,relatime,lowerdir=/my_product/app:/system/app 0 0
+            KSU /system/bin overlay ro,relatime,lowerdir=/data/adb/modules/foo/system/bin:/system/bin 0 0
+            mountify /system/etc overlay ro,relatime,lowerdir=/dev/mountify/etc:/system/etc 0 0
+            overlay /vendor/etc overlay ro,relatime,lowerdir=/data/adb/modules/bar/vendor/etc:/vendor/etc 0 0
+            /dev/block/dm-0 /system ext4 ro,seclabel,relatime 0 0
+        """.trimIndent()
+
+        val breakdown = ProcParsers.classifyOverlayMounts(mounts)
+        assertEquals(3, breakdown.moduleOverlayCount)
+        assertEquals(3, breakdown.stockRomOverlayCount)
+        assertEquals(6, breakdown.totalOverlayCount)
+    }
 }

@@ -1,6 +1,7 @@
 package io.github.dlagia.aom.collector
 
 import org.json.JSONObject
+import java.util.Locale
 
 data class MemInfoParsed(
     val memTotalKb: Long = 0L,
@@ -27,9 +28,19 @@ data class BootSnapshotParsed(
     val rootManager: String? = null,
     val susfsVersion: String? = null,
     val zygiskEngine: String? = null,
+    val metamodule: String? = null,
     val mountMode: String? = null,
-    val moduleCount: Int? = null
+    val moduleCount: Int? = null,
+    val moduleOverlayMountsAtBoot: Int? = null,
+    val romOverlayMountsAtBoot: Int? = null
 )
+
+data class OverlayMountBreakdown(
+    val moduleOverlayCount: Int = 0,
+    val stockRomOverlayCount: Int = 0
+) {
+    val totalOverlayCount: Int get() = moduleOverlayCount + stockRomOverlayCount
+}
 
 object ProcParsers {
     private val KB_LINE_REGEX = Regex("^([A-Za-z0-9_()]+):\\s+(\\d+)")
@@ -116,8 +127,19 @@ object ProcParsers {
                 rootManager = obj.optString("root_manager", "").ifBlank { null },
                 susfsVersion = obj.optString("susfs_version", "").ifBlank { null },
                 zygiskEngine = obj.optString("zygisk_engine", "").ifBlank { null },
+                metamodule = obj.optString("metamodule", "").ifBlank { null },
                 mountMode = obj.optString("mount_mode", "").ifBlank { null },
-                moduleCount = if (obj.has("module_count")) obj.optInt("module_count", 0) else null
+                moduleCount = if (obj.has("module_count")) obj.optInt("module_count", 0) else null,
+                moduleOverlayMountsAtBoot = if (obj.has("module_overlay_mounts_at_boot")) {
+                    obj.optInt("module_overlay_mounts_at_boot", 0)
+                } else {
+                    null
+                },
+                romOverlayMountsAtBoot = if (obj.has("rom_overlay_mounts_at_boot")) {
+                    obj.optInt("rom_overlay_mounts_at_boot", 0)
+                } else {
+                    null
+                }
             )
         } catch (_: Exception) {
             null
@@ -135,6 +157,51 @@ object ProcParsers {
             if (ns > maxNs) maxNs = ns
         }
         return if (maxNs > 0L) maxNs.toDouble() / 1_000_000.0 else null
+    }
+
+    /**
+     * Separates root/module OverlayFS mounts (e.g., KSU/APatch/Magisk/Mountify/meta-overlayfs)
+     * from stock OEM ROM OverlayFS mounts (e.g., Xiaomi mi_ext/pangu, OPLUS my_product).
+     */
+    fun classifyOverlayMounts(procMountsContent: String): OverlayMountBreakdown {
+        var modCount = 0
+        var romCount = 0
+        for (rawLine in procMountsContent.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val parts = line.split(Regex("\\s+"))
+            if (parts.size < 4 || parts[2] != "overlay") continue
+            val src = parts[0].lowercase(Locale.US)
+            val opts = parts[3].lowercase(Locale.US)
+            val isModuleSource = src == "ksu" ||
+                src == "apatch" ||
+                src == "magisk" ||
+                src == "mountify" ||
+                src == "meta-overlayfs" ||
+                src == "meta-hybrid" ||
+                src.startsWith("ksu_") ||
+                src.startsWith("apatch_") ||
+                src.startsWith("magisk_") ||
+                src.contains("mountify") ||
+                src.contains("meta-overlay") ||
+                src.contains("hybrid")
+            val isModuleOpts = opts.contains("/data/adb/") ||
+                opts.contains("/debug_ramdisk/") ||
+                opts.contains("/sbin/.magisk/") ||
+                opts.contains("/dev/mountify") ||
+                opts.contains("/mnt/vendor/ksu") ||
+                opts.contains("/data/local/tmp/") ||
+                opts.contains("modules/")
+            if (isModuleSource || isModuleOpts) {
+                modCount++
+            } else {
+                romCount++
+            }
+        }
+        return OverlayMountBreakdown(
+            moduleOverlayCount = modCount,
+            stockRomOverlayCount = romCount
+        )
     }
 
     private fun extractFirstLong(line: String): Long {

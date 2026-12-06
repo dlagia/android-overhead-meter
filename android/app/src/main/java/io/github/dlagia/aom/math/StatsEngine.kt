@@ -523,7 +523,7 @@ object StatsEngine {
         if (!mntA.startsWith("Not checked") && !mntB.startsWith("Not checked") &&
             mntA != "Unknown" && mntB != "Unknown" && mntA != mntB
         ) {
-            w += "Mount mode changed ($mntA vs $mntB): expected when comparing NoMount vs OverlayFS."
+            w += "Mount mode changed ($mntA vs $mntB): expected when comparing mount engines (e.g., NoMount vs Meta-OverlayFS / Magic Mount / Meta-Hybrid)."
         }
         return w
     }

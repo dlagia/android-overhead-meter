@@ -117,4 +117,40 @@ class EnvironmentAuditTest {
         assertTrue(res.advice.contains("Low battery"))
         assertTrue(res.advice.contains("Powersave"))
     }
+
+    @Test
+    fun classifyMountModeIdentifiesMetamodulesAndSeparatesStockRomOverlays() {
+        assertEquals(
+            "NoMount (0 mod overlay, 19 ROM stock)",
+            EnvironmentAudit.classifyMountMode("nomount", "KernelSU", true, 0, 19)
+        )
+        assertEquals(
+            "NoMount (Active)",
+            EnvironmentAudit.classifyMountMode("nomount", "KernelSU", true, 0, 0)
+        )
+        assertEquals(
+            "Meta-OverlayFS (4 mod overlay, 19 ROM stock)",
+            EnvironmentAudit.classifyMountMode("meta-overlayfs", "KernelSU", false, 4, 19)
+        )
+        assertEquals(
+            "Meta-Hybrid (2 mod overlay)",
+            EnvironmentAudit.classifyMountMode("meta-hybrid", "KernelSU-Next", false, 2, 0)
+        )
+        assertEquals(
+            "Magic Mount (magic_mount_rs) (0 mod overlay, 12 ROM stock)",
+            EnvironmentAudit.classifyMountMode("magic_mount_rs", "KernelSU", false, 0, 12)
+        )
+        assertEquals(
+            "Mountify (3 mod overlay)",
+            EnvironmentAudit.classifyMountMode("mountify", "APatch", false, 3, 0)
+        )
+        assertEquals(
+            "Metamodule (custom_vfs_meta) (1 mod overlay)",
+            EnvironmentAudit.classifyMountMode("custom_vfs_meta", "KernelSU", false, 1, 0)
+        )
+        assertEquals(
+            "Magisk Magic Mount (0 mod overlay, 19 ROM stock)",
+            EnvironmentAudit.classifyMountMode(null, "Magisk", false, 0, 19)
+        )
+    }
 }
