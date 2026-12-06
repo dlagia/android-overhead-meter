@@ -1,0 +1,31 @@
+# Build outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.o
+*.so
+*.a
+*.zip
+*.sha256
+
+# Gradle / Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+.cxx/
+
+# Native host build
+native/build/
+build/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

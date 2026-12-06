@@ -1,0 +1,218 @@
+package io.github.dlagia.aom.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.dlagia.aom.collector.BenchmarkRunner
+import io.github.dlagia.aom.math.StatsEngine
+import io.github.dlagia.aom.model.BenchmarkSnapshot
+import io.github.dlagia.aom.model.ComparisonReport
+import io.github.dlagia.aom.model.MultiModuleReport
+import io.github.dlagia.aom.model.RunMode
+import io.github.dlagia.aom.storage.SnapshotStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class UiState(
+    val isRunning: Boolean = false,
+    val progress: Float = 0f,
+    val statusText: String = "Siap mengukur overhead (Non-Root / Root / SuSFS / Zygisk / Hook).",
+    val snapshots: List<BenchmarkSnapshot> = emptyList(),
+    val latestSnapshot: BenchmarkSnapshot? = null,
+    val selectedMode: RunMode = RunMode.AUTO,
+    val labelInput: String = "",
+    val coldStartComponent: String = "com.android.settings/.Settings",
+    val compareBaselineId: String? = null,
+    val compareTargetId: String? = null,
+    val multiBaselineId: String? = null,
+    val multiSingleIds: Set<String> = emptySet(),
+    val multiCombinedId: String? = null,
+    val lastError: String? = null
+) {
+    val comparisonReport: ComparisonReport?
+        get() {
+            val base = snapshots.find { it.id == compareBaselineId } ?: return null
+            val target = snapshots.find { it.id == compareTargetId } ?: return null
+            if (base.id == target.id) return null
+            return StatsEngine.compareSnapshots(base, target)
+        }
+
+    val multiModuleReport: MultiModuleReport?
+        get() {
+            val base = snapshots.find { it.id == multiBaselineId } ?: return null
+            val combined = snapshots.find { it.id == multiCombinedId } ?: return null
+            val singles = snapshots.filter { it.id in multiSingleIds && it.id != base.id && it.id != combined.id }
+            if (singles.size < 2) return null
+            return StatsEngine.computeMultiModuleInteraction(base, singles, combined)
+        }
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val runner = BenchmarkRunner(application.applicationContext)
+    private val store = SnapshotStore(application.applicationContext)
+
+    private val _uiState = MutableStateFlow(UiState())
+    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private var activeJob: Job? = null
+
+    init {
+        reloadSnapshots()
+    }
+
+    fun setMode(mode: RunMode) {
+        _uiState.update { it.copy(selectedMode = mode) }
+    }
+
+    fun setLabel(label: String) {
+        _uiState.update { it.copy(labelInput = label) }
+    }
+
+    fun setColdStartComponent(component: String) {
+        _uiState.update { it.copy(coldStartComponent = component) }
+    }
+
+    fun selectCompareBaseline(id: String) {
+        _uiState.update { it.copy(compareBaselineId = id) }
+    }
+
+    fun selectCompareTarget(id: String) {
+        _uiState.update { it.copy(compareTargetId = id) }
+    }
+
+    fun selectMultiBaseline(id: String) {
+        _uiState.update { it.copy(multiBaselineId = id) }
+    }
+
+    fun toggleMultiSingle(id: String) {
+        _uiState.update { state ->
+            val next = if (id in state.multiSingleIds) state.multiSingleIds - id else state.multiSingleIds + id
+            state.copy(multiSingleIds = next)
+        }
+    }
+
+    fun selectMultiCombined(id: String) {
+        _uiState.update { it.copy(multiCombinedId = id) }
+    }
+
+    fun runBenchmark() {
+        if (_uiState.value.isRunning) return
+        val snapshotLabel = _uiState.value.labelInput.ifBlank {
+            when (_uiState.value.selectedMode) {
+                RunMode.NON_ROOT_ONLY -> "Non-Root Run"
+                RunMode.ROOT_FULL -> "Root Full Run"
+                RunMode.AUTO -> "Auto Run"
+            }
+        }
+        val mode = _uiState.value.selectedMode
+        val component = _uiState.value.coldStartComponent.trim()
+
+        activeJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(isRunning = true, progress = 0.02f, statusText = "Memulai benchmark...", lastError = null)
+            }
+            try {
+                val snap = runner.run(
+                    label = snapshotLabel,
+                    mode = mode,
+                    coldStartComponent = component
+                ) { p, msg ->
+                    _uiState.update { it.copy(progress = p, statusText = msg) }
+                }
+                withContext(Dispatchers.IO) { store.save(snap) }
+                val all = withContext(Dispatchers.IO) { store.loadAll() }
+                _uiState.update { state ->
+                    state.copy(
+                        isRunning = false,
+                        progress = 1f,
+                        statusText = "Snapshot '${snap.label}' tersimpan (${snap.metrics.size} metrik).",
+                        snapshots = all,
+                        latestSnapshot = snap,
+                        labelInput = "",
+                        compareBaselineId = state.compareBaselineId ?: all.lastOrNull()?.id,
+                        compareTargetId = snap.id
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(isRunning = false, progress = 0f, statusText = "Benchmark dibatalkan pengguna.")
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isRunning = false,
+                        progress = 0f,
+                        statusText = "Gagal menjalankan benchmark.",
+                        lastError = e.message ?: "Unknown error"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelRun() {
+        activeJob?.cancel()
+        activeJob = null
+    }
+
+    fun deleteSnapshot(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            store.delete(id)
+            val all = store.loadAll()
+            _uiState.update { state ->
+                state.copy(
+                    snapshots = all,
+                    latestSnapshot = if (state.latestSnapshot?.id == id) all.firstOrNull() else state.latestSnapshot,
+                    compareBaselineId = if (state.compareBaselineId == id) all.lastOrNull()?.id else state.compareBaselineId,
+                    compareTargetId = if (state.compareTargetId == id) all.firstOrNull()?.id else state.compareTargetId,
+                    multiBaselineId = if (state.multiBaselineId == id) null else state.multiBaselineId,
+                    multiSingleIds = state.multiSingleIds - id,
+                    multiCombinedId = if (state.multiCombinedId == id) null else state.multiCombinedId
+                )
+            }
+        }
+    }
+
+    fun exportComparisonReport(onReady: (File) -> Unit) {
+        val report = _uiState.value.comparisonReport ?: return
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) { store.exportComparisonMarkdown(report) }
+            onReady(file)
+        }
+    }
+
+    fun exportMultiModuleReport(onReady: (File) -> Unit) {
+        val report = _uiState.value.multiModuleReport ?: return
+        viewModelScope.launch {
+            val file = withContext(Dispatchers.IO) { store.exportMultiModuleMarkdown(report) }
+            onReady(file)
+        }
+    }
+
+    private fun reloadSnapshots() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val all = store.loadAll()
+            _uiState.update {
+                it.copy(
+                    snapshots = all,
+                    latestSnapshot = all.firstOrNull(),
+                    compareBaselineId = all.getOrNull(1)?.id ?: all.firstOrNull()?.id,
+                    compareTargetId = all.firstOrNull()?.id
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        activeJob?.cancel()
+        super.onCleared()
+    }
+}

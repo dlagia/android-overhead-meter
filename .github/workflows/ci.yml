@@ -1,0 +1,125 @@
+name: CI & Release Build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  native-and-module:
+    name: Native C++17 (ASan+UBSan) & Root Module
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build and lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ shellcheck zip
+
+      - name: ShellCheck module & packaging scripts
+        run: |
+          shellcheck -x -P module -s sh \
+            module/customize.sh \
+            module/post-fs-data.sh \
+            module/service.sh \
+            module/boot-completed.sh \
+            module/uninstall.sh \
+            module/common/aom_lib.sh \
+            scripts/package_module.sh
+
+      - name: Build & test C++17 native core with ASan + UBSan
+        run: |
+          cmake -S native -B native/build -G Ninja \
+            -DAOM_BUILD_TESTS=ON \
+            -DAOM_ENABLE_SANITIZERS=ON
+          cmake --build native/build
+          ctest --test-dir native/build --output-on-failure -V
+
+      - name: Package Root Module ZIP
+        run: |
+          chmod +x scripts/package_module.sh module/*.sh module/common/*.sh
+          ./scripts/package_module.sh dist
+
+      - name: Upload Root Module artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aom-root-module
+          path: |
+            dist/aom-collector-*.zip
+            dist/aom-collector-*.sha256
+
+  android-apk:
+    name: Android Companion APK (Tests, Lint, arm64 + armv7)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Install Android NDK 27 & CMake 3.22.1
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" > /dev/null
+
+      - name: Run JVM unit tests, Android Lint, and build APKs
+        working-directory: android
+        run: |
+          gradle testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare APK outputs + SHA256
+        run: |
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/release/app-release.apk dist-apk/AndroidOverheadMeter-release.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/AndroidOverheadMeter-debug.apk
+          (cd dist-apk && sha256sum *.apk > SHA256SUMS.txt)
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aom-android-apk
+          path: dist-apk/*
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ native-and-module, android-apk ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Root Module artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: aom-root-module
+          path: release-assets
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: aom-android-apk
+          path: release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

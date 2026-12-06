@@ -1,0 +1,206 @@
+package io.github.dlagia.aom.collector
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Process
+import io.github.dlagia.aom.model.EnvironmentInfo
+import java.io.File
+
+data class RootAuditExtras(
+    val rootManager: String = "None / Non-Root",
+    val susfsStatus: String = "Tidak diperiksa (Non-Root)",
+    val susfsVersion: String = "N/A",
+    val zygiskEngine: String = "Tidak diperiksa (Non-Root)",
+    val lsposedStatus: String = "Tidak diperiksa (Non-Root)",
+    val moduleCount: Int = 0,
+    val enabledModuleCount: Int = 0,
+    val zygiskModuleCount: Int = 0,
+    val collectorInstalled: Boolean = false
+)
+
+object EnvironmentAudit {
+    fun readKernelRelease(): String {
+        return runCatching {
+            File("/proc/sys/kernel/osrelease").readText().trim()
+        }.getOrElse {
+            System.getProperty("os.version") ?: "unknown"
+        }
+    }
+
+    fun readLoadAvg1m(): Double? {
+        return runCatching {
+            ProcParsers.parseLoadAvg1m(File("/proc/loadavg").readText())
+        }.getOrNull()
+    }
+
+    fun readCpuTempC(useRoot: Boolean): Double? {
+        // Try unprivileged sysfs first; fallback to root if SELinux blocks /sys/class/thermal.
+        for (idx in 0..12) {
+            val typeFile = File("/sys/class/thermal/thermal_zone$idx/type")
+            val tempFile = File("/sys/class/thermal/thermal_zone$idx/temp")
+            val type = runCatching { typeFile.readText().trim().lowercase() }.getOrNull() ?: continue
+            if (type.contains("cpu") || type.contains("soc") || type.contains("tsens") || type.contains("mtktscpu")) {
+                val parsed = runCatching { ProcParsers.parseThermalMilliC(tempFile.readText()) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+        }
+        if (!useRoot) return null
+        val cmd = """
+            for z in /sys/class/thermal/thermal_zone*; do
+                t=${'$'}(cat "${'$'}z/type" 2>/dev/null)
+                case "${'$'}t" in
+                    *cpu*|*CPU*|*soc*|*tsens*|*mtktscpu*)
+                        cat "${'$'}z/temp" 2>/dev/null && exit 0
+                        ;;
+                esac
+            done
+        """.trimIndent()
+        val res = SafeSuExecutor.runSu(cmd, 3000L)
+        return if (res.ok) ProcParsers.parseThermalMilliC(res.stdout) else null
+    }
+
+    fun readBatteryPct(context: Context): Int? {
+        return runCatching {
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?: return null
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level >= 0 && scale > 0) (level * 100) / scale else null
+        }.getOrNull()
+    }
+
+    fun collectRootAudit(): RootAuditExtras {
+        // Single read-only root shell probe to minimize overhead and su invocation count.
+        val script = """
+            RM="Unknown"
+            if [ -x /data/adb/ksud ] || [ -d /data/adb/ksu ]; then
+                RM="KernelSU"
+                if /data/adb/ksud -V 2>/dev/null | grep -qi next; then RM="KernelSU-Next"; fi
+            elif [ -x /data/adb/apd ] || [ -d /data/adb/ap ]; then
+                RM="APatch"
+            elif command -v magisk >/dev/null 2>&1 || [ -d /data/adb/magisk ]; then
+                RM="Magisk"
+            fi
+
+            SUS_VER="none"
+            SUS_BIN=""
+            for b in /data/adb/ksu/bin/ksu_susfs /data/adb/ap/bin/ksu_susfs /data/adb/magisk/ksu_susfs /system/bin/ksu_susfs; do
+                if [ -x "${'$'}b" ]; then SUS_BIN="${'$'}b"; break; fi
+            done
+            if [ -n "${'$'}SUS_BIN" ]; then
+                SUS_VER=${'$'}("${'$'}SUS_BIN" show version 2>/dev/null | head -n 1 | tr -d '\r\n')
+                [ -z "${'$'}SUS_VER" ] && SUS_VER="binary-present"
+            elif [ -d /data/adb/modules/susfs4ksu ]; then
+                SUS_VER="module-present"
+            fi
+
+            ZYGISK="None"
+            if [ -d /data/adb/modules/rezygisk ] && [ ! -f /data/adb/modules/rezygisk/disable ]; then
+                ZYGISK="ReZygisk"
+            elif [ -d /data/adb/modules/zygisksu ] && [ ! -f /data/adb/modules/zygisksu/disable ]; then
+                ZYGISK="ZygiskNext"
+            elif [ -d /data/adb/modules/neozygisk ] && [ ! -f /data/adb/modules/neozygisk/disable ]; then
+                ZYGISK="NeoZygisk"
+            elif command -v magisk >/dev/null 2>&1 && [ -f /data/adb/magisk.db ]; then
+                ZYGISK="Magisk (check Zygisk toggle)"
+            fi
+
+            LSP="None"
+            for d in /data/adb/modules/zygisk_lsposed /data/adb/modules/riru_lsposed /data/adb/modules/lsposed; do
+                if [ -d "${'$'}d" ] && [ ! -f "${'$'}d/disable" ]; then
+                    LSP="LSPosed (${'$'}{d##*/})"
+                    break
+                fi
+            done
+
+            MOD_TOTAL=0
+            MOD_EN=0
+            MOD_ZYG=0
+            if [ -d /data/adb/modules ]; then
+                for m in /data/adb/modules/*; do
+                    [ -d "${'$'}m" ] || continue
+                    MOD_TOTAL=${'$'}((MOD_TOTAL + 1))
+                    if [ ! -f "${'$'}m/disable" ] && [ ! -f "${'$'}m/remove" ]; then
+                        MOD_EN=${'$'}((MOD_EN + 1))
+                        if [ -d "${'$'}m/zygisk" ]; then
+                            MOD_ZYG=${'$'}((MOD_ZYG + 1))
+                        fi
+                    fi
+                done
+            fi
+
+            COL=0
+            [ -f /data/adb/aom/boot_snapshot.json ] && COL=1
+
+            echo "RM=${'$'}RM"
+            echo "SUS=${'$'}SUS_VER"
+            echo "ZYG=${'$'}ZYGISK"
+            echo "LSP=${'$'}LSP"
+            echo "MT=${'$'}MOD_TOTAL"
+            echo "ME=${'$'}MOD_EN"
+            echo "MZ=${'$'}MOD_ZYG"
+            echo "COL=${'$'}COL"
+        """.trimIndent()
+
+        val res = SafeSuExecutor.runSu(script, 5000L)
+        if (!res.ok) return RootAuditExtras()
+
+        val kv = HashMap<String, String>()
+        for (line in res.stdout.lineSequence()) {
+            val eq = line.indexOf('=')
+            if (eq > 0) {
+                kv[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
+            }
+        }
+        val susVer = kv["SUS"] ?: "none"
+        return RootAuditExtras(
+            rootManager = kv["RM"] ?: "Unknown",
+            susfsStatus = if (susVer == "none") "Tidak terdeteksi" else "Aktif / Terdeteksi",
+            susfsVersion = susVer,
+            zygiskEngine = kv["ZYG"] ?: "None",
+            lsposedStatus = kv["LSP"] ?: "None",
+            moduleCount = kv["MT"]?.toIntOrNull() ?: 0,
+            enabledModuleCount = kv["ME"]?.toIntOrNull() ?: 0,
+            zygiskModuleCount = kv["MZ"]?.toIntOrNull() ?: 0,
+            collectorInstalled = kv["COL"] == "1"
+        )
+    }
+
+    fun buildEnvironmentInfo(
+        context: Context,
+        rootAvailable: Boolean,
+        rootUsed: Boolean,
+        hookMarkers: List<String>
+    ): EnvironmentInfo {
+        val rootAudit = if (rootUsed) collectRootAudit() else RootAuditExtras()
+        return EnvironmentInfo(
+            deviceModel = Build.MODEL ?: "unknown",
+            manufacturer = Build.MANUFACTURER ?: "unknown",
+            brand = Build.BRAND ?: "unknown",
+            androidVersion = Build.VERSION.RELEASE ?: "unknown",
+            apiLevel = Build.VERSION.SDK_INT,
+            abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown",
+            kernelRelease = readKernelRelease(),
+            buildFingerprint = Build.FINGERPRINT ?: "unknown",
+            appUid = Process.myUid(),
+            rootAvailable = rootAvailable,
+            rootUsed = rootUsed,
+            rootManager = rootAudit.rootManager,
+            susfsStatus = rootAudit.susfsStatus,
+            susfsVersion = rootAudit.susfsVersion,
+            zygiskEngine = rootAudit.zygiskEngine,
+            lsposedStatus = rootAudit.lsposedStatus,
+            moduleCount = rootAudit.moduleCount,
+            enabledModuleCount = rootAudit.enabledModuleCount,
+            zygiskModuleCount = rootAudit.zygiskModuleCount,
+            collectorModuleInstalled = rootAudit.collectorInstalled,
+            cpuTempC = readCpuTempC(rootUsed),
+            loadAvg1m = readLoadAvg1m(),
+            batteryPct = readBatteryPct(context),
+            hookMarkersInSelfMaps = hookMarkers
+        )
+    }
+}
