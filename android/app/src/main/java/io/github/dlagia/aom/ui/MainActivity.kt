@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.dlagia.aom.BuildConfig
 import io.github.dlagia.aom.model.BenchmarkSnapshot
 import io.github.dlagia.aom.model.MetricCatalog
 import io.github.dlagia.aom.model.MetricCategory
@@ -280,6 +281,7 @@ private fun MeasureTab(
                         value = state.labelInput,
                         onValueChange = vm::setLabel,
                         label = { Text("Snapshot Label (e.g., Stock Baseline, KSU+SuSFS, ReZygisk+LSPosed)") },
+                        supportingText = { Text("Optional: set a distinct name per test condition to identify runs in A/B Delta.") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -496,7 +498,7 @@ private fun SnapshotEnvironmentCard(snap: BenchmarkSnapshot, onExportJson: () ->
             Text("SuSFS: ${e.susfsStatus} (${e.susfsVersion}) | Zygisk: ${e.zygiskEngine} | LSPosed: ${e.lsposedStatus}", style = MaterialTheme.typography.bodySmall)
             Text("Modules: ${e.enabledModuleCount}/${e.moduleCount} active (Zygisk: ${e.zygiskModuleCount}) | Collector: ${if (e.collectorModuleInstalled) "Installed" else "Not installed"}", style = MaterialTheme.typography.bodySmall)
             Text(
-                "Stability: Temp=${e.cpuTempC?.let { "%.1fC".format(it) } ?: "N/A"} | Load1m=${e.loadAvg1m?.let { "%.2f".format(it) } ?: "N/A"} | Gov=${e.cpuGovernor ?: "N/A"} | FD=${snap.openFdsBefore}->${snap.openFdsAfter}",
+                "Stability: Temp=${e.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | Load1m=${e.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | Gov=${e.cpuGovernor ?: "N/A"} | FD=${snap.openFdsBefore}->${snap.openFdsAfter}",
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace
             )
@@ -511,6 +513,12 @@ private fun SnapshotEnvironmentCard(snap: BenchmarkSnapshot, onExportJson: () ->
     }
 }
 
+private fun formatSnapshotChipLabel(snap: BenchmarkSnapshot, hasDuplicateLabel: Boolean): String {
+    if (!hasDuplicateLabel) return snap.label
+    val hm = SimpleDateFormat("HH:mm", Locale.US).format(Date(snap.timestampMs))
+    return "${snap.label} ($hm)"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompareTab(
@@ -519,33 +527,47 @@ private fun CompareTab(
     onShareMd: () -> Unit,
     onSaveToStorage: (ExportFormat) -> Unit
 ) {
+    val labelCounts = state.snapshots.groupingBy { it.label }.eachCount()
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("A/B Comparison (Baseline vs Target)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Both rows list every saved snapshot so you can pick any pair (Delta = Target B - Baseline A). Duplicate names show capture time (HH:mm); set custom labels in Measure for clearer A/B tests.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     if (state.snapshots.size < 2) {
                         Text("Capture at least 2 snapshots (e.g., Baseline A without modules/SuSFS and Target B with modules/SuSFS enabled).", style = MaterialTheme.typography.bodySmall)
                     } else {
-                        Text("Baseline (A):", fontWeight = FontWeight.SemiBold)
+                        Text("Baseline (A - Reference / Before):", fontWeight = FontWeight.SemiBold)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             state.snapshots.forEach { s ->
+                                val dup = (labelCounts[s.label] ?: 0) > 1
                                 FilterChip(
                                     selected = state.compareBaselineId == s.id,
                                     onClick = { vm.selectCompareBaseline(s.id) },
-                                    label = { Text(s.label) }
+                                    label = { Text(formatSnapshotChipLabel(s, dup)) }
                                 )
                             }
                         }
-                        Text("Target (B):", fontWeight = FontWeight.SemiBold)
+                        Text("Target (B - Modified / After):", fontWeight = FontWeight.SemiBold)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             state.snapshots.forEach { s ->
+                                val dup = (labelCounts[s.label] ?: 0) > 1
                                 FilterChip(
                                     selected = state.compareTargetId == s.id,
                                     onClick = { vm.selectCompareTarget(s.id) },
-                                    label = { Text(s.label) }
+                                    label = { Text(formatSnapshotChipLabel(s, dup)) }
                                 )
                             }
+                        }
+                        if (state.compareBaselineId != null && state.compareBaselineId == state.compareTargetId) {
+                            Text(
+                                "Baseline (A) and Target (B) currently point to the same snapshot. Pick two different snapshots to compute A/B Delta.",
+                                color = MaterialTheme.colorScheme.tertiary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
                 }
@@ -565,7 +587,7 @@ private fun CompareTab(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Weighted Composite Overhead (${report.compositeSeverity})", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    report.compositeOverheadPct?.let { "%+.2f%%".format(it) } ?: "N/A",
+                                    report.compositeOverheadPct?.let { "%+.2f%%".format(Locale.US, it) } ?: "N/A",
                                     style = MaterialTheme.typography.headlineMedium,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold
@@ -609,8 +631,8 @@ private fun CompareTab(
             }
 
             items(report.deltas) { d ->
-                val pctStr = d.deltaPct?.let { "%+.2f%%".format(it) } ?: "N/A"
-                val snrStr = d.snr?.let { "SNR=%.2f".format(it) } ?: "single-point"
+                val pctStr = d.deltaPct?.let { "%+.2f%%".format(Locale.US, it) } ?: "N/A"
+                val snrStr = d.snr?.let { "SNR=%.2f".format(Locale.US, it) } ?: "single-point"
                 val badgeColor = when (d.severity) {
                     OverheadSeverity.HIGH -> MaterialTheme.colorScheme.error
                     OverheadSeverity.ELEVATED -> MaterialTheme.colorScheme.tertiary
@@ -626,7 +648,7 @@ private fun CompareTab(
                             Text(pctStr, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = badgeColor)
                         }
                         Text(
-                            "A=${"%.2f".format(d.baselineValue)} -> B=${"%.2f".format(d.targetValue)} ${d.spec.unit} (Delta=${"%+.2f".format(d.deltaAbs)})",
+                            "A=${"%.2f".format(Locale.US, d.baselineValue)} -> B=${"%.2f".format(Locale.US, d.targetValue)} ${d.spec.unit} (Delta=${"%+.2f".format(Locale.US, d.deltaAbs)})",
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
@@ -655,6 +677,7 @@ private fun MultiModuleTab(
     onShareMd: () -> Unit,
     onSaveToStorage: (ExportFormat) -> Unit
 ) {
+    val labelCounts = state.snapshots.groupingBy { it.label }.eachCount()
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
@@ -667,35 +690,45 @@ private fun MultiModuleTab(
                     if (state.snapshots.size < 4) {
                         Text("Requires at least 4 snapshots: 1 Baseline, >=2 Single-Module snapshots, and 1 Combined snapshot.", style = MaterialTheme.typography.bodySmall)
                     } else {
-                        Text("1. Baseline:", fontWeight = FontWeight.SemiBold)
+                        Text("1. Baseline (No target modules):", fontWeight = FontWeight.SemiBold)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             state.snapshots.forEach { s ->
+                                val dup = (labelCounts[s.label] ?: 0) > 1
                                 FilterChip(
                                     selected = state.multiBaselineId == s.id,
                                     onClick = { vm.selectMultiBaseline(s.id) },
-                                    label = { Text(s.label) }
+                                    label = { Text(formatSnapshotChipLabel(s, dup)) }
                                 )
                             }
                         }
-                        Text("2. Single Modules (pick >=2):", fontWeight = FontWeight.SemiBold)
+                        Text("2. Single Modules (pick >=2 individual runs):", fontWeight = FontWeight.SemiBold)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             state.snapshots.forEach { s ->
+                                val dup = (labelCounts[s.label] ?: 0) > 1
                                 FilterChip(
                                     selected = s.id in state.multiSingleIds,
                                     onClick = { vm.toggleMultiSingle(s.id) },
-                                    label = { Text(s.label) }
+                                    label = { Text(formatSnapshotChipLabel(s, dup)) }
                                 )
                             }
                         }
-                        Text("3. Combined (All Active):", fontWeight = FontWeight.SemiBold)
+                        Text("3. Combined (All modules active together):", fontWeight = FontWeight.SemiBold)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             state.snapshots.forEach { s ->
+                                val dup = (labelCounts[s.label] ?: 0) > 1
                                 FilterChip(
                                     selected = state.multiCombinedId == s.id,
                                     onClick = { vm.selectMultiCombined(s.id) },
-                                    label = { Text(s.label) }
+                                    label = { Text(formatSnapshotChipLabel(s, dup)) }
                                 )
                             }
+                        }
+                        if (state.multiModuleReport == null) {
+                            Text(
+                                "Pick distinct snapshots for Baseline, at least 2 Single Modules, and Combined to compute interaction overhead.",
+                                color = MaterialTheme.colorScheme.tertiary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
                 }
@@ -723,7 +756,7 @@ private fun MultiModuleTab(
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(row.spec.title, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "SumSingles=${"%+.2f".format(row.sumOfSingles)} | Combined=${"%+.2f".format(row.combinedDelta)} | Interaction=${"%+.2f".format(row.interactionDelta)} ${row.spec.unit}",
+                            "SumSingles=${"%+.2f".format(Locale.US, row.sumOfSingles)} | Combined=${"%+.2f".format(Locale.US, row.combinedDelta)} | Interaction=${"%+.2f".format(Locale.US, row.interactionDelta)} ${row.spec.unit}",
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
@@ -744,7 +777,7 @@ private fun ReferenceTab(onOpenUrl: (String) -> Unit) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Installation & Clean Uninstall", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("Install (Non-Root): Download AndroidOverheadMeter-release.apk -> verify SHA-256 -> install -> run NON ROOT ONLY.", style = MaterialTheme.typography.bodySmall)
-                    Text("Install (Root + Boot Collector): Grant su to io.github.dlagia.aom in Magisk/KSU/APatch -> optionally flash aom-collector-v1.2.1.zip -> reboot once.", style = MaterialTheme.typography.bodySmall)
+                    Text("Install (Root + Boot Collector): Grant su to io.github.dlagia.aom in Magisk/KSU/APatch -> optionally flash aom-collector-v${BuildConfig.VERSION_NAME}.zip -> reboot once.", style = MaterialTheme.typography.bodySmall)
                     Text("Clean Uninstall: 1) Uninstall APK (Android wipes /data/user/0/io.github.dlagia.aom automatically). 2) Remove aom_collector in root manager & reboot (uninstall.sh removes /data/adb/aom). 3) Delete any exported logs you saved in Downloads/Documents.", style = MaterialTheme.typography.bodySmall)
                 }
             }

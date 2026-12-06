@@ -32,7 +32,7 @@ Measures and isolates real-world latency, memory, VFS, procfs, boot, and CPU ove
 +-----------------------------------+------------------------------------+
                                     | reads optional boot snapshot
 +-----------------------------------v------------------------------------+
-|  2. Root Module Collector (`aom-collector-v1.2.2.zip`) — OPTIONAL      |
+|  2. Root Module Collector (`aom-collector-v1.2.3.zip`) — OPTIONAL      |
 |     - Zero daemon, zero Zygisk, zero system/ mount (0 KB idle RAM)     |
 |     - Records monotonic `post-fs-data`, `service`, and `boot_completed`|
 |       timestamps atomically to `/data/adb/aom/boot_snapshot.json`      |
@@ -73,7 +73,7 @@ Measures and isolates real-world latency, memory, VFS, procfs, boot, and CPU ove
 ### Prebuilt Releases
 Download verified APKs, the optional Root Module ZIP, and SHA-256 checksums from [GitHub Releases](https://github.com/dlagia/android-overhead-meter/releases):
 - `AndroidOverheadMeter-release.apk` (`arm64-v8a` + `armeabi-v7a`, Android 8.0+)
-- `aom-collector-v1.2.2.zip` (+ `.sha256`, optional Magisk/KernelSU/APatch module)
+- `aom-collector-v1.2.3.zip` (+ `.sha256`, optional Magisk/KernelSU/APatch module)
 
 ### Build & Verify Locally
 ```bash
