@@ -111,10 +111,15 @@ void test_probe_and_zero_fd_leak() {
     bad_report.getpid_wrapper_ratio = std::numeric_limits<double>::quiet_NaN();
     bad_report.kernel_cpu_ratio = std::numeric_limits<double>::infinity();
     const std::string bad_json = aom::probe_report_to_json(bad_report);
-    expect_true(bad_json.find("nan") == std::string::npos && bad_json.find("NaN") == std::string::npos,
+    expect_true(bad_json.find(":nan") == std::string::npos && bad_json.find(":NaN") == std::string::npos,
                 "JSON sanitizes NaN");
-    expect_true(bad_json.find("inf") == std::string::npos && bad_json.find("Inf") == std::string::npos,
+    expect_true(bad_json.find(":inf") == std::string::npos && bad_json.find(":-inf") == std::string::npos &&
+                bad_json.find(":Inf") == std::string::npos,
                 "JSON sanitizes Inf");
+    expect_true(bad_json.find("\"getpid_wrapper_ratio\":0") != std::string::npos,
+                "NaN ratio serialized as 0");
+    expect_true(bad_json.find("\"kernel_cpu_ratio\":0") != std::string::npos,
+                "Inf ratio serialized as 0");
 }
 
 }  // namespace

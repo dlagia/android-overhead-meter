@@ -121,8 +121,8 @@ class LogExporterTest {
             }
 
             override fun close() {
-                closed = true
                 super.close()
+                closed = true
             }
         }
 
