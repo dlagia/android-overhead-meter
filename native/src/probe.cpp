@@ -43,7 +43,7 @@ inline int64_t now_ns(clockid_t clk) {
     if (::clock_gettime(clk, &ts) != 0) {
         return 0;
     }
-    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
+    return static_cast<int64_t>(ts.tv_sec) * int64_t{1000000000} + static_cast<int64_t>(ts.tv_nsec);
 }
 
 int64_t epoch_ms() {
@@ -51,20 +51,21 @@ int64_t epoch_ms() {
     if (::gettimeofday(&tv, nullptr) != 0) {
         return 0;
     }
-    return static_cast<int64_t>(tv.tv_sec) * 1000LL + static_cast<int64_t>(tv.tv_usec / 1000);
+    return static_cast<int64_t>(tv.tv_sec) * int64_t{1000} + static_cast<int64_t>(tv.tv_usec / 1000);
 }
 
 uint64_t timeval_to_us(const struct timeval& tv) {
     if (tv.tv_sec < 0 || tv.tv_usec < 0) {
         return 0;
     }
-    return static_cast<uint64_t>(tv.tv_sec) * 1000000ULL + static_cast<uint64_t>(tv.tv_usec);
+    return static_cast<uint64_t>(tv.tv_sec) * uint64_t{1000000} + static_cast<uint64_t>(tv.tv_usec);
 }
 
 std::string to_lower_copy(const std::string& in) {
     std::string out;
     out.reserve(in.size());
-    for (unsigned char c : in) {
+    for (char ch : in) {
+        const auto c = static_cast<unsigned char>(ch);
         out.push_back(static_cast<char>(std::tolower(c)));
     }
     return out;
@@ -81,7 +82,7 @@ uint64_t parse_kb_value(const std::string& line) {
     }
     uint64_t val = 0;
     while (i < line.size() && line[i] >= '0' && line[i] <= '9') {
-        val = val * 10ULL + static_cast<uint64_t>(line[i] - '0');
+        val = val * uint64_t{10} + static_cast<uint64_t>(line[i] - '0');
         ++i;
     }
     return val;
@@ -305,7 +306,8 @@ void write_stats_json(std::ostringstream& os, const SampleStats& s) {
 std::string escape_json(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 8);
-    for (unsigned char c : s) {
+    for (char ch : s) {
+        const auto c = static_cast<unsigned char>(ch);
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;
