@@ -21,13 +21,19 @@ import kotlin.math.sqrt
 object StatsEngine {
     private const val MAD_TO_GAUSSIAN_SIGMA = 1.4826
     private const val IQR_TO_GAUSSIAN_SIGMA = 1.3489795
+    private const val P95_TO_GAUSSIAN_SIGMA = 1.6448536
     private const val MIN_REL_SIGMA_FLOOR = 0.005
     private const val EPS = 1e-9
 
     private fun effectiveSigma(s: SampleStats): Double {
         val iqrSigma = s.iqr / IQR_TO_GAUSSIAN_SIGMA
         val relFloor = abs(s.median) * MIN_REL_SIGMA_FLOOR
-        return maxOf(s.robustSigma, iqrSigma, relFloor)
+        var sigma = maxOf(s.robustSigma, iqrSigma, relFloor)
+        if (s.robustSigma <= EPS && s.iqr <= EPS && s.p95 > s.median) {
+            val tailSigma = (s.p95 - s.median) / P95_TO_GAUSSIAN_SIGMA
+            sigma = maxOf(sigma, tailSigma)
+        }
+        return sigma
     }
 
     fun computeStats(samples: List<Double>): SampleStats {

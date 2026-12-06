@@ -39,8 +39,9 @@ After discarding the initial **warmup** iterations ($\ge 10\%$ to warm CPU cache
    $$\Delta_{\%} = \begin{cases} \dfrac{\tilde{x}_B - \tilde{x}_A}{|\tilde{x}_A|} \times 100\% & \text{if } |\tilde{x}_A| > 10^{-9} \\ \text{N/A} & \text{otherwise} \end{cases}$$
 
 3. **Noise-Floor Signal-to-Noise Ratio (SNR)**:
-   To prevent false infinite SNR when discrete/quantized samples produce $\text{MAD} = 0$, AOM uses the effective robust scale:
+   To prevent false infinite SNR when discrete/quantized samples produce $\text{MAD} = 0$ (or even $\text{IQR} = 0$), AOM uses the effective robust scale:
    $$\sigma_{\text{eff}} = \max\!\left(1.4826 \times \text{MAD},\; \frac{\text{IQR}}{1.34898},\; 0.005 \times |\tilde{x}|\right)$$
+   with a fallback to $(P_{95} - \tilde{x}) / 1.64485$ when both $\text{MAD} = 0$ and $\text{IQR} = 0$:
    $$\text{SNR} = \frac{|\tilde{x}_B - \tilde{x}_A|}{\sqrt{\sigma_{\text{eff},A}^2 + \sigma_{\text{eff},B}^2 + \epsilon}}, \quad \epsilon = 10^{-9}$$
 
    **Significance Classification**:

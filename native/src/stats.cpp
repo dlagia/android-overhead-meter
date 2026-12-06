@@ -10,13 +10,19 @@ namespace {
 
 constexpr double kMadToGaussianSigma = 1.4826;
 constexpr double kIqrToGaussianSigma = 1.3489795;
+constexpr double kP95ToGaussianSigma = 1.6448536;
 constexpr double kMinRelSigmaFloor = 0.005;
 constexpr double kEpsilon = 1e-9;
 
 double effective_sigma(const SampleStats& s) {
     const double iqr_sigma = s.iqr / kIqrToGaussianSigma;
     const double rel_floor = std::fabs(s.median) * kMinRelSigmaFloor;
-    return std::max({s.robust_sigma, iqr_sigma, rel_floor});
+    double sigma = std::max({s.robust_sigma, iqr_sigma, rel_floor});
+    if (s.robust_sigma <= kEpsilon && s.iqr <= kEpsilon && s.p95 > s.median) {
+        const double tail_sigma = (s.p95 - s.median) / kP95ToGaussianSigma;
+        sigma = std::max(sigma, tail_sigma);
+    }
+    return sigma;
 }
 
 double quantile_sorted(const std::vector<double>& sorted, double p) {
