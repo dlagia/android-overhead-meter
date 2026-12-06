@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.dlagia.aom.BuildConfig
+import io.github.dlagia.aom.math.StatsEngine
 import io.github.dlagia.aom.model.BenchmarkSnapshot
 import io.github.dlagia.aom.model.MetricCatalog
 import io.github.dlagia.aom.model.MetricCategory
@@ -74,6 +75,7 @@ import io.github.dlagia.aom.model.MetricMeasurement
 import io.github.dlagia.aom.model.MetricSpec
 import io.github.dlagia.aom.model.OverheadSeverity
 import io.github.dlagia.aom.model.RunMode
+import io.github.dlagia.aom.model.RunQuality
 import io.github.dlagia.aom.model.Significance
 import io.github.dlagia.aom.storage.ExportFormat
 import io.github.dlagia.aom.storage.LogExporter
@@ -126,17 +128,21 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
 
     fun requestSaveToStorage(format: ExportFormat) {
         pendingFormat = format
-        saveDocumentLauncher.launch(format)
+        runCatching {
+            saveDocumentLauncher.launch(format)
+        }
     }
 
     fun shareFile(file: File, mime: String) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mime
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share Overhead Report"))
         }
-        context.startActivity(Intent.createChooser(intent, "Share Overhead Report"))
     }
 
     fun openUrl(url: String) {
@@ -371,6 +377,7 @@ private fun MeasureTab(
         val latest = state.latestSnapshot
         if (latest != null) {
             item { SnapshotEnvironmentCard(latest, onExportJson = { onExportJson(latest) }) }
+            item { RunQualityCard(latest) }
             if (latest.warnings.isNotEmpty()) {
                 item {
                     Card(
@@ -384,9 +391,10 @@ private fun MeasureTab(
                     }
                 }
             }
+            item { QuickUnitGuideCard() }
             item {
                 Text(
-                    "Latest Metrics (tap any row for formula, normal range & source)",
+                    "Latest Metrics (tap any row for plain guide, goal, formula & source)",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -395,6 +403,8 @@ private fun MeasureTab(
                 val m = latest.metrics[spec.key] ?: return@items
                 ExpandableMetricCard(spec = spec, m = m, onOpenUrl = onOpenUrl)
             }
+        } else {
+            item { QuickUnitGuideCard() }
         }
 
         item {
@@ -406,15 +416,16 @@ private fun MeasureTab(
         }
         items(state.snapshots, key = { it.id }) { snap ->
             val fmt = SimpleDateFormat("dd MMM HH:mm:ss", Locale.US).format(Date(snap.timestampMs))
+            val q = StatsEngine.assessRunQuality(snap)
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.padding(10.dp).fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(snap.label, fontWeight = FontWeight.Bold)
+                        Text("${snap.label} [${q.quality.name} ${q.score}]", fontWeight = FontWeight.Bold)
                         Text(
-                            "$fmt • ${snap.mode.name} • ${snap.environment.rootManager} • SuSFS: ${snap.environment.susfsVersion} • Modules: ${snap.environment.enabledModuleCount}",
+                            "$fmt • ${snap.mode.name} • ${snap.environment.rootManager} • SuSFS: ${snap.environment.susfsVersion} • Mount: ${snap.environment.mountMode} • Modules: ${snap.environment.enabledModuleCount}",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -428,6 +439,89 @@ private fun MeasureTab(
             }
         }
         item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun RunQualityCard(snap: BenchmarkSnapshot) {
+    val assessment = StatsEngine.assessRunQuality(snap)
+    val container = when (assessment.quality) {
+        RunQuality.CLEAN -> MaterialTheme.colorScheme.secondaryContainer
+        RunQuality.FAIR -> MaterialTheme.colorScheme.tertiaryContainer
+        RunQuality.NOISY -> MaterialTheme.colorScheme.errorContainer
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = container),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Run Quality: ${assessment.quality.label}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "${assessment.score}/100",
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(assessment.summary, style = MaterialTheme.typography.bodySmall)
+            assessment.reasons.forEach { reason ->
+                Text("• $reason", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickUnitGuideCard() {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "Quick Guide: Units & How to Read Results",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = null
+                )
+            }
+            Text(
+                "Lower = faster/lighter for latency, RAM, and boot. 1 ms = 1,000 us = 1,000,000 ns | 1 MB = 1,024 KB. Tap to ${if (expanded) "hide" else "expand"} full unit legend.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            if (expanded) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                MetricCatalog.unitGuide.forEach { item ->
+                    Text(
+                        "${item.symbol} (${item.name}) • ${item.scale}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(item.meaning, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
     }
 }
 
@@ -451,7 +545,7 @@ private fun ExpandableMetricCard(
             ) {
                 Text(spec.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Text(
-                    "${"%.2f".format(m.value)} ${spec.unit}",
+                    MetricCatalog.formatValueWithFriendlyUnit(m.value, spec.unit),
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold
                 )
@@ -465,14 +559,21 @@ private fun ExpandableMetricCard(
             }
             if (m.stats != null && m.stats.count > 0) {
                 Text(
-                    "n=${m.stats.count} | P25=${"%.1f".format(m.stats.p25)} | P75=${"%.1f".format(m.stats.p75)} | P99=${"%.1f".format(m.stats.p99)} | MAD=${"%.1f".format(m.stats.mad)} | CV=${"%.1f".format(m.stats.robustCvPct)}%",
+                    "n=${m.stats.count} | P25=${"%.1f".format(Locale.US, m.stats.p25)} | P75=${"%.1f".format(Locale.US, m.stats.p75)} | P99=${"%.1f".format(Locale.US, m.stats.p99)} | MAD=${"%.1f".format(Locale.US, m.stats.mad)} | CV=${"%.1f".format(Locale.US, m.stats.robustCvPct)}%",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace
                 )
             }
             if (expanded) {
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                Text(spec.description, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Goal: ${spec.direction.goalLabel}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text("In plain words: ${spec.plainSummary}", style = MaterialTheme.typography.bodySmall)
+                Text("Technical detail: ${spec.description}", style = MaterialTheme.typography.labelSmall)
                 Text("Formula: ${spec.formula}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                 Text("Normal range: ${spec.normalOverheadRange}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
                 TextButton(onClick = { onOpenUrl(spec.sourceUrl) }) {
@@ -495,7 +596,8 @@ private fun SnapshotEnvironmentCard(snap: BenchmarkSnapshot, onExportJson: () ->
             Text("Device: ${e.manufacturer} ${e.deviceModel} | Android ${e.androidVersion} (API ${e.apiLevel}) | ${e.abi}", style = MaterialTheme.typography.bodySmall)
             Text("Kernel: ${e.kernelRelease}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
             Text("App UID: ${e.appUid} | Root: ${if (e.rootUsed) "Active (${e.rootManager})" else "Non-Root"}", style = MaterialTheme.typography.bodySmall)
-            Text("SuSFS: ${e.susfsStatus} (${e.susfsVersion}) | Zygisk: ${e.zygiskEngine} | LSPosed: ${e.lsposedStatus}", style = MaterialTheme.typography.bodySmall)
+            Text("SuSFS: ${e.susfsStatus} (${e.susfsVersion}) | Mount: ${e.mountMode}", style = MaterialTheme.typography.bodySmall)
+            Text("Zygisk: ${e.zygiskEngine} | LSPosed: ${e.lsposedStatus}", style = MaterialTheme.typography.bodySmall)
             Text("Modules: ${e.enabledModuleCount}/${e.moduleCount} active (Zygisk: ${e.zygiskModuleCount}) | Collector: ${if (e.collectorModuleInstalled) "Installed" else "Not installed"}", style = MaterialTheme.typography.bodySmall)
             Text(
                 "Stability: Temp=${e.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | Load1m=${e.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | Gov=${e.cpuGovernor ?: "N/A"} | FD=${snap.openFdsBefore}->${snap.openFdsAfter}",
@@ -602,6 +704,18 @@ private fun CompareTab(
                                 }
                             }
                         }
+                        val qA = StatsEngine.assessRunQuality(report.baseline)
+                        val qB = StatsEngine.assessRunQuality(report.target)
+                        Text(
+                            StatsEngine.summarizeComparisonPlain(report),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            "Run Quality: A=${qA.quality.name} (${qA.score}/100) vs B=${qB.quality.name} (${qB.score}/100) | Mount: ${report.baseline.environment.mountMode} -> ${report.target.environment.mountMode}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace
+                        )
                         Text(
                             "Normal: < +12% | Elevated: +12% to +25% | High: > +25%. Positive (+) means Target B is slower/heavier than Baseline A.",
                             style = MaterialTheme.typography.bodySmall
@@ -630,7 +744,8 @@ private fun CompareTab(
                 }
             }
 
-            items(report.deltas) { d ->
+            items(report.deltas, key = { it.spec.key }) { d ->
+                var expanded by rememberSaveable("cmp_${d.spec.key}") { mutableStateOf(false) }
                 val pctStr = d.deltaPct?.let { "%+.2f%%".format(Locale.US, it) } ?: "N/A"
                 val snrStr = d.snr?.let { "SNR=%.2f".format(Locale.US, it) } ?: "single-point"
                 val badgeColor = when (d.severity) {
@@ -641,19 +756,23 @@ private fun CompareTab(
                         else -> MaterialTheme.colorScheme.secondary
                     }
                 }
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(d.spec.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             Text(pctStr, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = badgeColor)
                         }
                         Text(
-                            "A=${"%.2f".format(Locale.US, d.baselineValue)} -> B=${"%.2f".format(Locale.US, d.targetValue)} ${d.spec.unit} (Delta=${"%+.2f".format(Locale.US, d.deltaAbs)})",
+                            "A=${MetricCatalog.formatValueWithFriendlyUnit(d.baselineValue, d.spec.unit)} -> B=${MetricCatalog.formatValueWithFriendlyUnit(d.targetValue, d.spec.unit)}",
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            "${d.significance} ($snrStr) • Range check: ${d.severity}",
+                            "Delta=${"%+.2f".format(Locale.US, d.deltaAbs)} ${d.spec.unit} • ${d.significance} ($snrStr) • Range check: ${d.severity}",
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor
                         )
@@ -661,6 +780,11 @@ private fun CompareTab(
                             "Expected: ${d.spec.normalOverheadRange}",
                             style = MaterialTheme.typography.labelSmall
                         )
+                        if (expanded) {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 3.dp))
+                            Text("Goal: ${d.spec.direction.goalLabel}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                            Text("In plain words: ${d.spec.plainSummary}", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
@@ -772,6 +896,27 @@ private fun MultiModuleTab(
 @Composable
 private fun ReferenceTab(onOpenUrl: (String) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Units, Symbols & How to Read Results", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Quick rule: Lower values mean faster/lighter for latency, RAM, and boot metrics. In A/B Delta, positive (+) means overhead (slower/heavier) and negative (-) means improvement (faster/lighter).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    MetricCatalog.unitGuide.forEach { u ->
+                        Text(
+                            "${u.symbol} (${u.name}) — ${u.scale}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(u.meaning, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

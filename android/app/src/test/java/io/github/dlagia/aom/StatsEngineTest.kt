@@ -3,9 +3,11 @@ package io.github.dlagia.aom
 import io.github.dlagia.aom.math.StatsEngine
 import io.github.dlagia.aom.model.BenchmarkSnapshot
 import io.github.dlagia.aom.model.EnvironmentInfo
+import io.github.dlagia.aom.model.MetricCatalog
 import io.github.dlagia.aom.model.MetricMeasurement
 import io.github.dlagia.aom.model.OverheadSeverity
 import io.github.dlagia.aom.model.RunMode
+import io.github.dlagia.aom.model.RunQuality
 import io.github.dlagia.aom.model.Significance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -156,5 +158,69 @@ class StatsEngineTest {
         val realDelta = realReport.deltas.first { it.spec.key == "vfs_stat_existing_ns" }
         assertEquals(Significance.SIGNIFICANT, realDelta.significance)
         assertTrue(realReport.environmentWarnings.any { it.contains("file descriptor") })
+    }
+
+    @Test
+    fun assessRunQualityClassifiesCleanFairAndNoisyRuns() {
+        val clean = snapshot("c", "Clean", statSus = 1200.0, pssKb = 40000.0, tempC = 36.0)
+        val qClean = StatsEngine.assessRunQuality(clean)
+        assertEquals(RunQuality.CLEAN, qClean.quality)
+        assertEquals(100, qClean.score)
+        assertTrue(qClean.reasons.isEmpty())
+
+        val noisy = clean.copy(
+            id = "n",
+            label = "Noisy",
+            environment = clean.environment.copy(cpuTempC = 53.0, loadAvg1m = 11.4, rootUsed = false),
+            metrics = clean.metrics + ("cpu_involuntary_csw" to MetricMeasurement("cpu_involuntary_csw", 294.0))
+        )
+        val qNoisy = StatsEngine.assessRunQuality(noisy)
+        assertEquals(RunQuality.NOISY, qNoisy.quality)
+        assertTrue(qNoisy.score < 55)
+        assertTrue(qNoisy.reasons.any { it.contains("53.0C") })
+        assertTrue(qNoisy.reasons.any { it.contains("11.40") })
+        assertTrue(qNoisy.reasons.any { it.contains("294") })
+        assertTrue(qNoisy.reasons.any { it.contains("Non-Root") })
+    }
+
+    @Test
+    fun compareSnapshotsWarnsOnCswGapEntryCountMismatchAndMountModeChange() {
+        val base = snapshot("a", "NoMount", statSus = 1200.0, pssKb = 40000.0).let {
+            it.copy(
+                environment = it.environment.copy(mountMode = "NoMount (Active)"),
+                metrics = it.metrics + mapOf(
+                    "cpu_involuntary_csw" to MetricMeasurement("cpu_involuntary_csw", 23.0),
+                    "vfs_getdents64_ns" to MetricMeasurement("vfs_getdents64_ns", 188520.0, detail = "dir=/system/fonts, entries=222")
+                )
+            )
+        }
+        val target = snapshot("b", "OverlayFS", statSus = 2400.0, pssKb = 41000.0).let {
+            it.copy(
+                environment = it.environment.copy(mountMode = "OverlayFS (19 mounts)"),
+                metrics = it.metrics + mapOf(
+                    "cpu_involuntary_csw" to MetricMeasurement("cpu_involuntary_csw", 294.0),
+                    "vfs_getdents64_ns" to MetricMeasurement("vfs_getdents64_ns", 108788.0, detail = "dir=/system/fonts, entries=210")
+                )
+            )
+        }
+        val report = StatsEngine.compareSnapshots(base, target)
+        assertTrue(report.environmentWarnings.any { it.contains("CPU preemption gap") })
+        assertTrue(report.environmentWarnings.any { it.contains("222 vs 210") })
+        assertTrue(report.environmentWarnings.any { it.contains("Mount mode changed") })
+        val summary = StatsEngine.summarizeComparisonPlain(report)
+        assertTrue(summary.isNotBlank())
+    }
+
+    @Test
+    fun friendlyUnitFormattingScalesCorrectlyAndHandlesNonFinite() {
+        assertEquals("188,520 ns (0.19 ms)", MetricCatalog.formatValueWithFriendlyUnit(188520.0, "ns"))
+        assertEquals("2,903.6 ns (2.90 us)", MetricCatalog.formatValueWithFriendlyUnit(2903.62, "ns"))
+        assertEquals("93.23 ns", MetricCatalog.formatValueWithFriendlyUnit(93.23, "ns"))
+        assertEquals("6,999.2 us (7.00 ms)", MetricCatalog.formatValueWithFriendlyUnit(6999.19, "us"))
+        assertEquals("67,680 ms (67.68 s)", MetricCatalog.formatValueWithFriendlyUnit(67680.0, "ms"))
+        assertEquals("290,992 KB (284.2 MB)", MetricCatalog.formatValueWithFriendlyUnit(290992.0, "KB"))
+        assertEquals("1.001x", MetricCatalog.formatValueWithFriendlyUnit(1.00081, "x"))
+        assertEquals("N/A", MetricCatalog.formatValueWithFriendlyUnit(Double.NaN, "ns"))
+        assertEquals("N/A", MetricCatalog.formatValueWithFriendlyUnit(Double.POSITIVE_INFINITY, "us"))
     }
 }

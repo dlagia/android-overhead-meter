@@ -158,4 +158,22 @@ class LogExporterTest {
         assertTrue(LogExporter.suggestedFileName(ExportFormat.FULL_ZIP).endsWith(".zip"))
         assertTrue(LogExporter.suggestedFileName(ExportFormat.JSON_ALL).endsWith(".json"))
     }
+
+    @Test
+    fun exportedReportsIncludePlainSummaryQualityAndUnitGuide() {
+        val a = sampleSnapshot("1", "Baseline", 1000.0)
+        val b = sampleSnapshot("2", "Target", 1200.0)
+        val cmp = StatsEngine.compareSnapshots(a, b)
+
+        val md = LogExporter.buildComparisonMarkdownText(cmp)
+        assertTrue(md.contains("## Plain-English Summary"))
+        assertTrue(md.contains("## Quick Unit & Reading Guide"))
+        assertTrue(md.contains("Quality:"))
+        assertTrue(md.contains("Mount:"))
+
+        val log = LogExporter.buildDiagnosticLog(listOf(a), cmp, null)
+        assertTrue(log.contains("Run Quality :"))
+        assertTrue(log.contains("MountMode="))
+        assertTrue(log.contains("=== UNIT & INTERPRETATION GUIDE ==="))
+    }
 }

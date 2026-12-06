@@ -81,6 +81,10 @@ class SnapshotStore(context: Context) {
     }
 
     companion object {
+        private fun finiteOrZero(v: Double): Double = if (v.isFinite()) v else 0.0
+
+        private fun finiteOrNull(v: Double?): Any = if (v != null && v.isFinite()) v else JSONObject.NULL
+
         fun toJson(s: BenchmarkSnapshot): JSONObject {
             val env = JSONObject().apply {
                 put("deviceModel", s.environment.deviceModel)
@@ -99,12 +103,13 @@ class SnapshotStore(context: Context) {
                 put("susfsVersion", s.environment.susfsVersion)
                 put("zygiskEngine", s.environment.zygiskEngine)
                 put("lsposedStatus", s.environment.lsposedStatus)
+                put("mountMode", s.environment.mountMode)
                 put("moduleCount", s.environment.moduleCount)
                 put("enabledModuleCount", s.environment.enabledModuleCount)
                 put("zygiskModuleCount", s.environment.zygiskModuleCount)
                 put("collectorModuleInstalled", s.environment.collectorModuleInstalled)
-                put("cpuTempC", s.environment.cpuTempC ?: JSONObject.NULL)
-                put("loadAvg1m", s.environment.loadAvg1m ?: JSONObject.NULL)
+                put("cpuTempC", finiteOrNull(s.environment.cpuTempC))
+                put("loadAvg1m", finiteOrNull(s.environment.loadAvg1m))
                 put("batteryPct", s.environment.batteryPct ?: JSONObject.NULL)
                 put("cpuGovernor", s.environment.cpuGovernor ?: JSONObject.NULL)
                 put("hookMarkersInSelfMaps", JSONArray(s.environment.hookMarkersInSelfMaps))
@@ -114,23 +119,23 @@ class SnapshotStore(context: Context) {
             for ((k, m) in s.metrics) {
                 val mObj = JSONObject().apply {
                     put("key", m.key)
-                    put("value", m.value)
+                    put("value", finiteOrZero(m.value))
                     put("detail", m.detail)
                     if (m.stats != null) {
                         put("stats", JSONObject().apply {
                             put("count", m.stats.count)
-                            put("min", m.stats.min)
-                            put("p25", m.stats.p25)
-                            put("median", m.stats.median)
-                            put("p75", m.stats.p75)
-                            put("p95", m.stats.p95)
-                            put("p99", m.stats.p99)
-                            put("max", m.stats.max)
-                            put("mean", m.stats.mean)
-                            put("iqr", m.stats.iqr)
-                            put("mad", m.stats.mad)
-                            put("robustSigma", m.stats.robustSigma)
-                            put("robustCvPct", m.stats.robustCvPct)
+                            put("min", finiteOrZero(m.stats.min))
+                            put("p25", finiteOrZero(m.stats.p25))
+                            put("median", finiteOrZero(m.stats.median))
+                            put("p75", finiteOrZero(m.stats.p75))
+                            put("p95", finiteOrZero(m.stats.p95))
+                            put("p99", finiteOrZero(m.stats.p99))
+                            put("max", finiteOrZero(m.stats.max))
+                            put("mean", finiteOrZero(m.stats.mean))
+                            put("iqr", finiteOrZero(m.stats.iqr))
+                            put("mad", finiteOrZero(m.stats.mad))
+                            put("robustSigma", finiteOrZero(m.stats.robustSigma))
+                            put("robustCvPct", finiteOrZero(m.stats.robustCvPct))
                         })
                     }
                 }
@@ -157,6 +162,7 @@ class SnapshotStore(context: Context) {
             if (markersArr != null) {
                 for (i in 0 until markersArr.length()) markers += markersArr.optString(i)
             }
+            val rootUsedFlag = envObj.optBoolean("rootUsed", false)
             val env = EnvironmentInfo(
                 deviceModel = envObj.optString("deviceModel", "unknown"),
                 manufacturer = envObj.optString("manufacturer", "unknown"),
@@ -168,18 +174,22 @@ class SnapshotStore(context: Context) {
                 buildFingerprint = envObj.optString("buildFingerprint", "unknown"),
                 appUid = envObj.optInt("appUid", -1),
                 rootAvailable = envObj.optBoolean("rootAvailable", false),
-                rootUsed = envObj.optBoolean("rootUsed", false),
+                rootUsed = rootUsedFlag,
                 rootManager = envObj.optString("rootManager", "Unknown"),
                 susfsStatus = envObj.optString("susfsStatus", "N/A"),
                 susfsVersion = envObj.optString("susfsVersion", "N/A"),
                 zygiskEngine = envObj.optString("zygiskEngine", "N/A"),
                 lsposedStatus = envObj.optString("lsposedStatus", "N/A"),
+                mountMode = envObj.optString(
+                    "mountMode",
+                    if (rootUsedFlag) "Unknown" else "Not checked (Non-Root)"
+                ),
                 moduleCount = envObj.optInt("moduleCount", 0),
                 enabledModuleCount = envObj.optInt("enabledModuleCount", 0),
                 zygiskModuleCount = envObj.optInt("zygiskModuleCount", 0),
                 collectorModuleInstalled = envObj.optBoolean("collectorModuleInstalled", false),
-                cpuTempC = if (envObj.isNull("cpuTempC")) null else envObj.optDouble("cpuTempC"),
-                loadAvg1m = if (envObj.isNull("loadAvg1m")) null else envObj.optDouble("loadAvg1m"),
+                cpuTempC = if (envObj.isNull("cpuTempC")) null else envObj.optDouble("cpuTempC").takeIf { it.isFinite() },
+                loadAvg1m = if (envObj.isNull("loadAvg1m")) null else envObj.optDouble("loadAvg1m").takeIf { it.isFinite() },
                 batteryPct = if (envObj.isNull("batteryPct")) null else envObj.optInt("batteryPct"),
                 cpuGovernor = if (envObj.isNull("cpuGovernor")) null else envObj.optString("cpuGovernor"),
                 hookMarkersInSelfMaps = markers

@@ -74,13 +74,15 @@ class ProcParsersTest {
         assertNull(ProcParsers.parseThermalMilliC("-5000"))
 
         val bootJson = """
-            {"post_fs_data_ms": 6210, "service_ms": 12450, "boot_completed_ms": 23890, "root_manager": "KernelSU", "susfs_version": "v1.5.5", "module_count": 4}
+            {"post_fs_data_ms": 6210, "service_ms": 12450, "boot_completed_ms": 23890, "root_manager": "KernelSU", "susfs_version": "v1.5.5", "zygisk_engine": "ReZygisk", "mount_mode": "NoMount (Active)", "module_count": 4}
         """.trimIndent()
         val boot = ProcParsers.parseBootSnapshotJson(bootJson)
         assertNotNull(boot)
         assertEquals(6210.0, boot!!.postFsDataMs!!, 1e-6)
         assertEquals(23890.0, boot.bootCompletedMs!!, 1e-6)
         assertEquals("KernelSU", boot.rootManager)
+        assertEquals("ReZygisk", boot.zygiskEngine)
+        assertEquals("NoMount (Active)", boot.mountMode)
         assertEquals(4, boot.moduleCount)
 
         val propOut = "[ro.boottime.init]: [1200000000]\n[ro.boottime.zygote]: [8500000000]"

@@ -124,6 +124,48 @@ aom_count_modules() {
     printf '%s %s' "$total" "$enabled"
 }
 
+aom_detect_zygisk_engine() {
+    if [ -d /data/adb/modules/rezygisk ] && [ ! -f /data/adb/modules/rezygisk/disable ]; then
+        printf '%s' "ReZygisk"
+    elif [ -d /data/adb/modules/zygisksu ] && [ ! -f /data/adb/modules/zygisksu/disable ]; then
+        printf '%s' "ZygiskNext"
+    elif [ -d /data/adb/modules/neozygisk ] && [ ! -f /data/adb/modules/neozygisk/disable ]; then
+        printf '%s' "NeoZygisk"
+    elif command -v magisk >/dev/null 2>&1 && [ -f /data/adb/magisk.db ]; then
+        printf '%s' "Magisk"
+    else
+        printf '%s' "None"
+    fi
+}
+
+aom_detect_mount_mode() {
+    nm_active=0
+    if [ -e /sys/fs/nomount ] || [ -e /proc/nomount ] || [ -e /dev/nomount ] || grep -qi 'nomount' /proc/mounts 2>/dev/null; then
+        nm_active=1
+    fi
+    if [ -d /data/adb/modules ]; then
+        for m in /data/adb/modules/*; do
+            [ -d "$m" ] || continue
+            if [ ! -f "$m/disable" ] && [ ! -f "$m/remove" ]; then
+                case "${m##*/}" in
+                    *nomount*|*NoMount*|*NOMOUNT*) nm_active=1 ;;
+                esac
+            fi
+        done
+    fi
+    ov_cnt="$1"
+    [ -z "$ov_cnt" ] && ov_cnt=0
+    if [ "$nm_active" = "1" ] && [ "$ov_cnt" -gt 0 ] 2>/dev/null; then
+        printf '%s' "NoMount + OverlayFS (${ov_cnt} mounts)"
+    elif [ "$nm_active" = "1" ]; then
+        printf '%s' "NoMount (Active)"
+    elif [ "$ov_cnt" -gt 0 ] 2>/dev/null; then
+        printf '%s' "OverlayFS (${ov_cnt} mounts)"
+    else
+        printf '%s' "Standard / Bind Mount"
+    fi
+}
+
 aom_write_snapshot_json() {
     mkdir -p "$AOM_DIR"
     chmod 0755 "$AOM_DIR"
@@ -132,6 +174,7 @@ aom_write_snapshot_json() {
 
     rm_name=$(aom_json_escape "$(aom_detect_root_manager)")
     sus_ver=$(aom_json_escape "$(aom_detect_susfs_version)")
+    zyg_name=$(aom_json_escape "$(aom_detect_zygisk_engine)")
     mod_counts=$(aom_count_modules)
     mod_total="${mod_counts%% *}"
     mod_enabled="${mod_counts##* }"
@@ -141,6 +184,7 @@ aom_write_snapshot_json() {
         overlay_cnt=$(grep -c ' overlay ' /proc/mounts 2>/dev/null || true)
         [ -z "$overlay_cnt" ] && overlay_cnt=0
     fi
+    mnt_mode=$(aom_json_escape "$(aom_detect_mount_mode "$overlay_cnt")")
 
     tmp_file="$AOM_JSON.tmp.$$"
     cat > "$tmp_file" <<EOF
@@ -150,6 +194,8 @@ aom_write_snapshot_json() {
   "boot_completed_ms": $BOOT_COMPLETED_MS,
   "root_manager": "$rm_name",
   "susfs_version": "$sus_ver",
+  "zygisk_engine": "$zyg_name",
+  "mount_mode": "$mnt_mode",
   "module_count": $mod_total,
   "enabled_module_count": $mod_enabled,
   "overlay_mounts_at_boot": $overlay_cnt

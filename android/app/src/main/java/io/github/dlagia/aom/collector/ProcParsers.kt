@@ -26,6 +26,8 @@ data class BootSnapshotParsed(
     val bootCompletedMs: Double? = null,
     val rootManager: String? = null,
     val susfsVersion: String? = null,
+    val zygiskEngine: String? = null,
+    val mountMode: String? = null,
     val moduleCount: Int? = null
 )
 
@@ -113,6 +115,8 @@ object ProcParsers {
                 bootCompletedMs = optPosDouble("boot_completed_ms"),
                 rootManager = obj.optString("root_manager", "").ifBlank { null },
                 susfsVersion = obj.optString("susfs_version", "").ifBlank { null },
+                zygiskEngine = obj.optString("zygisk_engine", "").ifBlank { null },
+                mountMode = obj.optString("mount_mode", "").ifBlank { null },
                 moduleCount = if (obj.has("module_count")) obj.optInt("module_count", 0) else null
             )
         } catch (_: Exception) {

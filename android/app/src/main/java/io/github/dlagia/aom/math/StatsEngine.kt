@@ -10,6 +10,8 @@ import io.github.dlagia.aom.model.MetricDelta
 import io.github.dlagia.aom.model.MetricSpec
 import io.github.dlagia.aom.model.MultiModuleReport
 import io.github.dlagia.aom.model.OverheadSeverity
+import io.github.dlagia.aom.model.RunQuality
+import io.github.dlagia.aom.model.RunQualityAssessment
 import io.github.dlagia.aom.model.SampleStats
 import io.github.dlagia.aom.model.Significance
 import java.util.Locale
@@ -24,6 +26,131 @@ object StatsEngine {
     private const val P95_TO_GAUSSIAN_SIGMA = 1.6448536
     private const val MIN_REL_SIGMA_FLOOR = 0.005
     private const val EPS = 1e-9
+    private val ENTRIES_COUNT_REGEX = Regex("entries=(\\d+)")
+    private val CORE_JITTER_KEYS = listOf(
+        "vfs_stat_existing_ns",
+        "vfs_stat_sus_paths_ns",
+        "vfs_open_close_ns",
+        "vfs_getdents64_ns",
+        "proc_maps_read_us",
+        "proc_mountinfo_read_us"
+    )
+
+    fun assessRunQuality(snapshot: BenchmarkSnapshot): RunQualityAssessment {
+        var score = 100
+        val reasons = mutableListOf<String>()
+        val env = snapshot.environment
+
+        val temp = env.cpuTempC
+        if (temp != null) {
+            when {
+                temp >= 50.0 -> {
+                    score -= 35
+                    reasons += "High CPU temp (${"%.1fC".format(Locale.US, temp)}) — thermal throttling likely; cool below 44C."
+                }
+                temp >= 44.0 -> {
+                    score -= 20
+                    reasons += "Warm CPU temp (${"%.1fC".format(Locale.US, temp)}) — wait until < 44C for tight A/B tests."
+                }
+            }
+        }
+
+        val load = env.loadAvg1m
+        if (load != null) {
+            when {
+                load >= 8.0 -> {
+                    score -= 35
+                    reasons += "Heavy background load (1m load=${"%.2f".format(Locale.US, load)}) — wait until idle (< 3.5)."
+                }
+                load >= 3.5 -> {
+                    score -= 20
+                    reasons += "Elevated background load (1m load=${"%.2f".format(Locale.US, load)}) — let device settle."
+                }
+            }
+        }
+
+        val csw = snapshot.metrics["cpu_involuntary_csw"]?.value
+        if (csw != null && csw.isFinite()) {
+            when {
+                csw >= 200.0 -> {
+                    score -= 30
+                    reasons += "High CPU preemption (${"%.0f".format(Locale.US, csw)} involuntary csw) — background apps competed during probe."
+                }
+                csw >= 100.0 -> {
+                    score -= 15
+                    reasons += "Moderate CPU preemption (${"%.0f".format(Locale.US, csw)} involuntary csw)."
+                }
+            }
+        }
+
+        var maxCv = 0.0
+        var maxCvTitle = ""
+        for (k in CORE_JITTER_KEYS) {
+            val cv = snapshot.metrics[k]?.stats?.robustCvPct ?: continue
+            if (cv.isFinite() && cv > maxCv) {
+                maxCv = cv
+                maxCvTitle = MetricCatalog.byKey[k]?.title ?: k
+            }
+        }
+        when {
+            maxCv >= 25.0 -> {
+                score -= 25
+                reasons += "High timing jitter (CV=${"%.1f%%".format(Locale.US, maxCv)} on $maxCvTitle) — samples were disturbed."
+            }
+            maxCv >= 12.0 -> {
+                score -= 12
+                reasons += "Moderate timing jitter (CV=${"%.1f%%".format(Locale.US, maxCv)} on $maxCvTitle)."
+            }
+        }
+
+        if (!env.rootUsed) {
+            score -= 10
+            reasons += "Non-Root capture: CPU temp, 1m load, root stack, and boot metrics were not audited."
+        }
+
+        if (snapshot.openFdsBefore >= 0 && snapshot.openFdsAfter > snapshot.openFdsBefore + 12) {
+            score -= 10
+            reasons += "Open FD count grew during capture (${snapshot.openFdsBefore} -> ${snapshot.openFdsAfter})."
+        }
+
+        val clamped = score.coerceIn(0, 100)
+        val quality = when {
+            clamped >= 80 -> RunQuality.CLEAN
+            clamped >= 55 -> RunQuality.FAIR
+            else -> RunQuality.NOISY
+        }
+        val summary = when (quality) {
+            RunQuality.CLEAN -> "Stable idle capture — safe for A/B comparison and sharing."
+            RunQuality.FAIR -> "Usable capture with minor noise — note caveats before drawing strict conclusions."
+            RunQuality.NOISY -> "Noisy capture — let device cool and idle before re-running for A/B comparison."
+        }
+        return RunQualityAssessment(
+            quality = quality,
+            score = clamped,
+            summary = summary,
+            reasons = reasons
+        )
+    }
+
+    fun summarizeComparisonPlain(report: ComparisonReport): String {
+        val qA = assessRunQuality(report.baseline)
+        val qB = assessRunQuality(report.target)
+        val comp = report.compositeOverheadPct
+        val core = when {
+            comp == null || !comp.isFinite() -> "Not enough overlapping weighted metrics to compute an overall score."
+            comp <= -5.0 -> "Target B is overall faster/lighter than Baseline A (${"%+.1f%%".format(Locale.US, comp)})."
+            comp < 5.0 -> "Overall difference is minimal (${"%+.1f%%".format(Locale.US, comp)}) — within normal variance."
+            comp < 12.0 -> "Target B adds mild, normal overhead (${"%+.1f%%".format(Locale.US, comp)}) typical for active root/SuSFS/Zygisk layers."
+            comp < 25.0 -> "Target B adds noticeable elevated overhead (${"%+.1f%%".format(Locale.US, comp)}); inspect highlighted metrics below."
+            else -> "Target B adds heavy overhead (${"%+.1f%%".format(Locale.US, comp)}) — likely a real bottleneck or thermal/load skew."
+        }
+        val qualityNote = if (qA.quality == RunQuality.NOISY || qB.quality == RunQuality.NOISY) {
+            " Caution: at least one snapshot is NOISY (A=${qA.quality.name}, B=${qB.quality.name}); re-run idle to confirm."
+        } else {
+            ""
+        }
+        return core + qualityNote
+    }
 
     private fun effectiveSigma(s: SampleStats): Double {
         val iqrSigma = s.iqr / IQR_TO_GAUSSIAN_SIGMA
@@ -372,6 +499,26 @@ object StatsEngine {
         val fdLeakB = b.openFdsBefore >= 0 && b.openFdsAfter >= 0 && (b.openFdsAfter - b.openFdsBefore) > 8
         if (fdLeakA || fdLeakB) {
             w += "Internal audit alert: open file descriptor count grew significantly during a run."
+        }
+        val cswA = a.metrics["cpu_involuntary_csw"]?.value
+        val cswB = b.metrics["cpu_involuntary_csw"]?.value
+        if (cswA != null && cswB != null && abs(cswA - cswB) >= 120.0 && maxOf(cswA, cswB) >= 150.0) {
+            w += "CPU preemption gap (${"%.0f".format(Locale.US, cswA)} vs ${"%.0f".format(Locale.US, cswB)} involuntary csw): one run faced much heavier background CPU load."
+        }
+        if (!a.environment.rootUsed || !b.environment.rootUsed) {
+            w += "Non-Root capture in at least one snapshot: CPU temperature, 1m load, and root/module audit were unavailable."
+        }
+        val entriesA = a.metrics["vfs_getdents64_ns"]?.detail?.let { ENTRIES_COUNT_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+        val entriesB = b.metrics["vfs_getdents64_ns"]?.detail?.let { ENTRIES_COUNT_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+        if (entriesA != null && entriesB != null && entriesA != entriesB) {
+            w += "getdents64 directory entry count differs ($entriesA vs $entriesB files): different file counts affect scan time independently of hook cost."
+        }
+        val mntA = a.environment.mountMode
+        val mntB = b.environment.mountMode
+        if (!mntA.startsWith("Not checked") && !mntB.startsWith("Not checked") &&
+            mntA != "Unknown" && mntB != "Unknown" && mntA != mntB
+        ) {
+            w += "Mount mode changed ($mntA vs $mntB): expected when comparing NoMount vs OverlayFS."
         }
         return w
     }

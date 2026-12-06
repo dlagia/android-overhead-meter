@@ -32,10 +32,11 @@ class SnapshotSerializationTest {
                 rootAvailable = true,
                 rootUsed = true,
                 rootManager = "KernelSU",
-                susfsStatus = "Aktif",
+                susfsStatus = "Active",
                 susfsVersion = "v1.5.5",
                 zygiskEngine = "ReZygisk",
                 lsposedStatus = "LSPosed",
+                mountMode = "NoMount (Active)",
                 moduleCount = 5,
                 enabledModuleCount = 4,
                 zygiskModuleCount = 2,
@@ -66,6 +67,7 @@ class SnapshotSerializationTest {
         assertEquals(snap.label, restored.label)
         assertEquals(snap.mode, restored.mode)
         assertEquals(snap.environment.susfsVersion, restored.environment.susfsVersion)
+        assertEquals("NoMount (Active)", restored.environment.mountMode)
         assertEquals(37.5, restored.environment.cpuTempC!!, 1e-6)
         assertNull(restored.environment.loadAvg1m)
         assertEquals("schedutil", restored.environment.cpuGovernor)
@@ -73,5 +75,59 @@ class SnapshotSerializationTest {
         assertEquals(1420.5, restored.metrics["vfs_stat_sus_paths_ns"]!!.value, 1e-6)
         assertEquals(400, restored.metrics["vfs_stat_sus_paths_ns"]!!.stats!!.count)
         assertEquals(snap.warnings, restored.warnings)
+    }
+
+    @Test
+    fun serializationGuardsNonFiniteNumbersAndLegacyJsonMissingMountMode() {
+        val snap = BenchmarkSnapshot(
+            id = "snap-nan",
+            label = "NaN Guard",
+            timestampMs = 1765000000000L,
+            mode = RunMode.NON_ROOT_ONLY,
+            environment = EnvironmentInfo(
+                deviceModel = "test",
+                manufacturer = "test",
+                brand = "test",
+                androidVersion = "14",
+                apiLevel = 34,
+                abi = "arm64-v8a",
+                kernelRelease = "5.10",
+                buildFingerprint = "fp",
+                appUid = 10100,
+                rootAvailable = false,
+                rootUsed = false,
+                rootManager = "None / Non-Root",
+                susfsStatus = "Not checked (Non-Root)",
+                susfsVersion = "N/A",
+                zygiskEngine = "Not checked (Non-Root)",
+                lsposedStatus = "Not checked (Non-Root)",
+                moduleCount = 0,
+                enabledModuleCount = 0,
+                zygiskModuleCount = 0,
+                collectorModuleInstalled = false,
+                cpuTempC = Double.NaN,
+                loadAvg1m = Double.POSITIVE_INFINITY,
+                batteryPct = 50,
+                cpuGovernor = "schedutil",
+                hookMarkersInSelfMaps = emptyList()
+            ),
+            metrics = mapOf(
+                "vfs_stat_existing_ns" to MetricMeasurement(
+                    key = "vfs_stat_existing_ns",
+                    value = Double.NaN,
+                    stats = SampleStats(count = 1, median = Double.NaN, p95 = Double.POSITIVE_INFINITY)
+                )
+            ),
+            openFdsBefore = 10,
+            openFdsAfter = 10,
+            warnings = emptyList()
+        )
+        val json = SnapshotStore.toJson(snap)
+        json.getJSONObject("environment").remove("mountMode")
+        val restored = SnapshotStore.fromJson(json)
+        assertNull(restored.environment.cpuTempC)
+        assertNull(restored.environment.loadAvg1m)
+        assertEquals("Not checked (Non-Root)", restored.environment.mountMode)
+        assertEquals(0.0, restored.metrics["vfs_stat_existing_ns"]!!.value, 1e-6)
     }
 }

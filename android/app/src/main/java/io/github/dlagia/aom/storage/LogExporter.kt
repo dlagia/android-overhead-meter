@@ -1,6 +1,7 @@
 package io.github.dlagia.aom.storage
 
 import io.github.dlagia.aom.collector.SafeSuExecutor
+import io.github.dlagia.aom.math.StatsEngine
 import io.github.dlagia.aom.model.BenchmarkSnapshot
 import io.github.dlagia.aom.model.ComparisonReport
 import io.github.dlagia.aom.model.MetricCatalog
@@ -60,13 +61,14 @@ object LogExporter {
     fun buildMetricsCsv(snapshots: List<BenchmarkSnapshot>): String {
         val sb = StringBuilder()
         sb.appendLine(
-            "snapshot_id,label,timestamp_iso,mode,device,android_api,kernel,root_manager,susfs_version,zygisk,enabled_modules,cpu_temp_c,governor,metric_key,metric_title,value,unit,p25,median,p75,p95,p99,mad,cv_pct,detail"
+            "snapshot_id,label,timestamp_iso,mode,device,android_api,kernel,root_manager,susfs_version,zygisk,mount_mode,enabled_modules,run_quality,cpu_temp_c,governor,metric_key,metric_title,value,unit,p25,median,p75,p95,p99,mad,cv_pct,detail"
         )
         val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
         for (s in snapshots) {
             val e = s.environment
+            val q = StatsEngine.assessRunQuality(s)
             val tsIso = isoFmt.format(Date(s.timestampMs))
             for (spec in MetricCatalog.all) {
                 val m = s.metrics[spec.key] ?: continue
@@ -82,7 +84,9 @@ object LogExporter {
                     e.rootManager,
                     e.susfsVersion,
                     e.zygiskEngine,
+                    e.mountMode,
                     e.enabledModuleCount.toString(),
+                    "${q.quality.name}(${q.score})",
                     e.cpuTempC?.let { "%.1f".format(Locale.US, it) } ?: "",
                     e.cpuGovernor ?: "",
                     spec.key,
@@ -121,13 +125,16 @@ object LogExporter {
 
         for ((idx, s) in snapshots.withIndex()) {
             val e = s.environment
+            val q = StatsEngine.assessRunQuality(s)
             sb.appendLine("--- SNAPSHOT #${idx + 1}: ${s.label} (${fmt.format(Date(s.timestampMs))}) ---")
             sb.appendLine("Mode        : ${s.mode.name}")
+            sb.appendLine("Run Quality : ${q.quality.label} (score=${q.score}/100) - ${q.summary}")
+            q.reasons.forEach { sb.appendLine("  ! $it") }
             sb.appendLine("Device      : ${e.manufacturer} ${e.deviceModel} (Android ${e.androidVersion}, API ${e.apiLevel}, ${e.abi})")
             sb.appendLine("Fingerprint : ${e.buildFingerprint}")
             sb.appendLine("Kernel      : ${e.kernelRelease}")
             sb.appendLine("UID / Root  : uid=${e.appUid} | rootUsed=${e.rootUsed} | manager=${e.rootManager}")
-            sb.appendLine("SuSFS       : ${e.susfsStatus} (${e.susfsVersion})")
+            sb.appendLine("SuSFS       : ${e.susfsStatus} (${e.susfsVersion}) | MountMode=${e.mountMode}")
             sb.appendLine("Zygisk/Hook : zygisk=${e.zygiskEngine} | lsposed=${e.lsposedStatus} | selfMapsMarkers=${e.hookMarkersInSelfMaps}")
             sb.appendLine("Modules     : enabled=${e.enabledModuleCount}/${e.moduleCount} (zygisk=${e.zygiskModuleCount}) | collector=${e.collectorModuleInstalled}")
             sb.appendLine("Stability   : temp=${e.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | load1m=${e.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | gov=${e.cpuGovernor ?: "N/A"} | bat=${e.batteryPct?.let { "$it%" } ?: "N/A"} | fd=${s.openFdsBefore}->${s.openFdsAfter}")
@@ -138,13 +145,20 @@ object LogExporter {
             sb.appendLine("Metrics     :")
             for (spec in MetricCatalog.all) {
                 val m = s.metrics[spec.key] ?: continue
+                val friendly = MetricCatalog.formatValueWithFriendlyUnit(m.value, spec.unit)
                 val statStr = m.stats?.let {
                     " [n=${it.count} p25=${"%.1f".format(Locale.US, it.p25)} p75=${"%.1f".format(Locale.US, it.p75)} p95=${"%.1f".format(Locale.US, it.p95)} p99=${"%.1f".format(Locale.US, it.p99)} mad=${"%.1f".format(Locale.US, it.mad)} cv=${"%.1f".format(Locale.US, it.robustCvPct)}%]"
                 } ?: ""
-                sb.appendLine("  - ${spec.key}: ${"%.2f".format(Locale.US, m.value)} ${spec.unit}$statStr | ${m.detail}")
+                sb.appendLine("  - ${spec.key}: $friendly$statStr | ${m.detail}")
             }
             sb.appendLine()
         }
+
+        sb.appendLine("=== UNIT & INTERPRETATION GUIDE ===")
+        for (u in MetricCatalog.unitGuide) {
+            sb.appendLine("  * ${u.symbol} (${u.name}): ${u.scale} -- ${u.meaning}")
+        }
+        sb.appendLine()
 
         if (comparison != null) {
             sb.appendLine("=== ACTIVE A/B COMPARISON ===")
@@ -166,15 +180,20 @@ object LogExporter {
 
     fun buildComparisonMarkdownText(report: ComparisonReport): String {
         val sb = StringBuilder()
+        val qA = StatsEngine.assessRunQuality(report.baseline)
+        val qB = StatsEngine.assessRunQuality(report.target)
         sb.appendLine("# Android Overhead Meter - A/B Comparison Report")
         sb.appendLine()
-        sb.appendLine("- **Baseline (A)**: ${report.baseline.label} (`${report.baseline.environment.rootManager}`, SuSFS: `${report.baseline.environment.susfsVersion}`, Zygisk: `${report.baseline.environment.zygiskEngine}`, Enabled modules: `${report.baseline.environment.enabledModuleCount}`)")
-        sb.appendLine("- **Target (B)**: ${report.target.label} (`${report.target.environment.rootManager}`, SuSFS: `${report.target.environment.susfsVersion}`, Zygisk: `${report.target.environment.zygiskEngine}`, Enabled modules: `${report.target.environment.enabledModuleCount}`)")
+        sb.appendLine("- **Baseline (A)**: ${report.baseline.label} (`${report.baseline.environment.rootManager}`, SuSFS: `${report.baseline.environment.susfsVersion}`, Mount: `${report.baseline.environment.mountMode}`, Zygisk: `${report.baseline.environment.zygiskEngine}`, Enabled modules: `${report.baseline.environment.enabledModuleCount}`, Quality: `${qA.quality.name} ${qA.score}/100`)")
+        sb.appendLine("- **Target (B)**: ${report.target.label} (`${report.target.environment.rootManager}`, SuSFS: `${report.target.environment.susfsVersion}`, Mount: `${report.target.environment.mountMode}`, Zygisk: `${report.target.environment.zygiskEngine}`, Enabled modules: `${report.target.environment.enabledModuleCount}`, Quality: `${qB.quality.name} ${qB.score}/100`)")
         sb.appendLine("- **Device**: ${report.target.environment.manufacturer} ${report.target.environment.deviceModel} (Android ${report.target.environment.androidVersion}, API ${report.target.environment.apiLevel}, ABI ${report.target.environment.abi})")
         sb.appendLine("- **Kernel A / B**: `${report.baseline.environment.kernelRelease}` vs `${report.target.environment.kernelRelease}`")
         if (report.compositeOverheadPct != null) {
             sb.appendLine("- **Composite Overhead Index (Weighted)**: **${"%+.2f%%".format(Locale.US, report.compositeOverheadPct)}** (`${report.compositeSeverity}`)")
         }
+        sb.appendLine()
+        sb.appendLine("## Plain-English Summary")
+        sb.appendLine(StatsEngine.summarizeComparisonPlain(report))
         sb.appendLine()
         sb.appendLine("## Automated Bottleneck Diagnosis")
         report.findings.forEach { sb.appendLine("- **[${it.severity}] ${it.domain}**: ${it.summary}") }
@@ -195,6 +214,12 @@ object LogExporter {
                     "${"%.2f".format(Locale.US, d.targetValue)} | ${"%+.2f".format(Locale.US, d.deltaAbs)} | $pct | $snr | ${d.significance} | ${d.severity} |"
             )
         }
+        sb.appendLine()
+        sb.appendLine("## Quick Unit & Reading Guide")
+        sb.appendLine("- **Time**: `1,000 ns = 1 us` | `1,000 us = 1 ms` | `1,000 ms = 1 s` (lower is faster).")
+        sb.appendLine("- **Memory**: `1,024 KB = 1 MB` (lower uses less RAM).")
+        sb.appendLine("- **Delta %**: Positive (`+`) = Target B is slower/heavier (overhead); Negative (`-`) = Target B is faster/lighter.")
+        sb.appendLine("- **Significance**: `SIGNIFICANT` (`SNR >= 2.0` and `|Delta%| >= 3%`) = real change; `NOISE` = within OS jitter, ignore.")
         sb.appendLine()
         sb.appendLine("## Formulas")
         sb.appendLine("- `Delta = median(B) - median(A)`")

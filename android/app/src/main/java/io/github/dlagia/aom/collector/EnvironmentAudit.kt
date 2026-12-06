@@ -17,6 +17,7 @@ data class RootAuditExtras(
     val susfsVersion: String = "N/A",
     val zygiskEngine: String = "Not checked (Non-Root)",
     val lsposedStatus: String = "Not checked (Non-Root)",
+    val mountMode: String = "Not checked (Non-Root)",
     val moduleCount: Int = 0,
     val enabledModuleCount: Int = 0,
     val zygiskModuleCount: Int = 0,
@@ -111,9 +112,9 @@ object EnvironmentAudit {
             cpuGovernor = gov,
             readyForBenchmark = issues.isEmpty(),
             advice = if (issues.isEmpty()) {
-                "Device state is stable for accurate A/B benchmarking."
+                "Device is cool and idle — ready for clean A/B benchmarking (target: Temp < 44C, Load < 3.5)."
             } else {
-                "Wait before measuring: ${issues.joinToString(" | ")}."
+                "Wait before measuring: ${issues.joinToString(" | ")}. Target: Temp < 44C, Load < 3.5, Battery >= 20%."
             }
         )
     }
@@ -164,6 +165,10 @@ object EnvironmentAudit {
             MOD_TOTAL=0
             MOD_EN=0
             MOD_ZYG=0
+            NM_ACTIVE=0
+            if [ -e /sys/fs/nomount ] || [ -e /proc/nomount ] || [ -e /dev/nomount ] || grep -qi 'nomount' /proc/mounts 2>/dev/null; then
+                NM_ACTIVE=1
+            fi
             if [ -d /data/adb/modules ]; then
                 for m in /data/adb/modules/*; do
                     [ -d "${'$'}m" ] || continue
@@ -173,8 +178,23 @@ object EnvironmentAudit {
                         if [ -d "${'$'}m/zygisk" ]; then
                             MOD_ZYG=${'$'}((MOD_ZYG + 1))
                         fi
+                        case "${'$'}{m##*/}" in
+                            *nomount*|*NoMount*|*NOMOUNT*) NM_ACTIVE=1 ;;
+                        esac
                     fi
                 done
+            fi
+
+            OV_CNT=${'$'}(grep -c ' overlay ' /proc/mounts 2>/dev/null || true)
+            [ -z "${'$'}OV_CNT" ] && OV_CNT=0
+            if [ "${'$'}NM_ACTIVE" = "1" ] && [ "${'$'}OV_CNT" -gt 0 ] 2>/dev/null; then
+                MNT_MODE="NoMount + OverlayFS (${'$'}OV_CNT mounts)"
+            elif [ "${'$'}NM_ACTIVE" = "1" ]; then
+                MNT_MODE="NoMount (Active)"
+            elif [ "${'$'}OV_CNT" -gt 0 ] 2>/dev/null; then
+                MNT_MODE="OverlayFS (${'$'}OV_CNT mounts)"
+            else
+                MNT_MODE="Standard / Bind Mount"
             fi
 
             COL=0
@@ -197,6 +217,7 @@ object EnvironmentAudit {
             echo "SUS=${'$'}SUS_VER"
             echo "ZYG=${'$'}ZYGISK"
             echo "LSP=${'$'}LSP"
+            echo "MNT=${'$'}MNT_MODE"
             echo "MT=${'$'}MOD_TOTAL"
             echo "ME=${'$'}MOD_EN"
             echo "MZ=${'$'}MOD_ZYG"
@@ -223,6 +244,7 @@ object EnvironmentAudit {
             susfsVersion = susVer,
             zygiskEngine = kv["ZYG"] ?: "None",
             lsposedStatus = kv["LSP"] ?: "None",
+            mountMode = kv["MNT"] ?: "Unknown",
             moduleCount = kv["MT"]?.toIntOrNull() ?: 0,
             enabledModuleCount = kv["ME"]?.toIntOrNull() ?: 0,
             zygiskModuleCount = kv["MZ"]?.toIntOrNull() ?: 0,
@@ -257,6 +279,7 @@ object EnvironmentAudit {
             susfsVersion = rootAudit.susfsVersion,
             zygiskEngine = rootAudit.zygiskEngine,
             lsposedStatus = rootAudit.lsposedStatus,
+            mountMode = rootAudit.mountMode,
             moduleCount = rootAudit.moduleCount,
             enabledModuleCount = rootAudit.enabledModuleCount,
             zygiskModuleCount = rootAudit.zygiskModuleCount,

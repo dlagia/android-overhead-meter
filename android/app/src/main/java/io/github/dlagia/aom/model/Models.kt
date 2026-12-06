@@ -1,10 +1,33 @@
 package io.github.dlagia.aom.model
 
+import java.util.Locale
+import kotlin.math.abs
+
 enum class RunMode(val label: String) {
     AUTO("Auto (Non-Root + Root if available)"),
     NON_ROOT_ONLY("Non-Root Only (Unprivileged App UID)"),
     ROOT_FULL("Root Full (+ Cold-Start & Kernel Audit)")
 }
+
+enum class RunQuality(val label: String) {
+    CLEAN("CLEAN - Valid for A/B"),
+    FAIR("FAIR - Minor noise"),
+    NOISY("NOISY - Re-run idle before A/B")
+}
+
+data class RunQualityAssessment(
+    val quality: RunQuality,
+    val score: Int,
+    val summary: String,
+    val reasons: List<String>
+)
+
+data class UnitGuideItem(
+    val symbol: String,
+    val name: String,
+    val scale: String,
+    val meaning: String
+)
 
 enum class MetricCategory(val title: String) {
     VFS("VFS & SuSFS Path/Mount"),
@@ -15,10 +38,10 @@ enum class MetricCategory(val title: String) {
     CPU("CPU Kernel Ratio, Scheduler & Cold-Start")
 }
 
-enum class Direction {
-    LOWER_IS_BETTER,
-    HIGHER_IS_BETTER,
-    INFO_ONLY
+enum class Direction(val goalLabel: String) {
+    LOWER_IS_BETTER("Lower is better (faster / less RAM)"),
+    HIGHER_IS_BETTER("Higher is better"),
+    INFO_ONLY("Informational (context / stability indicator)")
 }
 
 enum class Significance {
@@ -57,6 +80,7 @@ data class MetricSpec(
     val direction: Direction,
     val compositeWeight: Double,
     val requiresRoot: Boolean,
+    val plainSummary: String,
     val description: String,
     val formula: String,
     val normalOverheadRange: String,
@@ -108,6 +132,7 @@ data class EnvironmentInfo(
     val susfsVersion: String,
     val zygiskEngine: String,
     val lsposedStatus: String,
+    val mountMode: String = "Not checked (Non-Root)",
     val moduleCount: Int,
     val enabledModuleCount: Int,
     val zygiskModuleCount: Int,
@@ -194,6 +219,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.12,
             requiresRoot = false,
+            plainSummary = "Time to check metadata of 1 existing system file. Rises if OverlayFS layers or kernel stat hooks add extra lookup work.",
             description = "Latency of stat() on /system/build.prop. Captures VFS inode lookup, OverlayFS upper/lower traversal, and sus_kstat hook overhead.",
             formula = "median(batch_ns / 16) via CLOCK_MONOTONIC_RAW after warmup (cancels coarse ARM timer ticks)",
             normalOverheadRange = "Stock: ~800-3500 ns | Normal delta: < +10% | High: > +25%",
@@ -210,6 +236,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.14,
             requiresRoot = false,
+            plainSummary = "Time to check hidden root paths (like su/magisk/ksu) as a normal app. Directly shows SuSFS path-hiding filter cost.",
             description = "Latency of stat() on root-hiding probe paths (/system/xbin/su, /sbin/.magisk, /data/adb/ksu, /data/adb/ap, nonexistent probe) from an unprivileged app UID (uid >= 10000), directly exercising SuSFS sus_path filters.",
             formula = "median(batch_ns / 15) across 3 full rotations of 5 probe paths per batch via CLOCK_MONOTONIC_RAW",
             normalOverheadRange = "SuSFS normal delta: +3% to +25% | High: > +40%",
@@ -226,6 +253,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.08,
             requiresRoot = false,
+            plainSummary = "Time to open and immediately close 1 system file. Shows SELinux, OverlayFS, or NoMount open-path cost.",
             description = "Read-only openat()+close() cycle on a system file. Measures LSM/SELinux permission checks, OverlayFS open path, and kernel open hooks.",
             formula = "median(batch_ns / 16) with RAII UniqueFd (0 FD leaks)",
             normalOverheadRange = "Stock: ~1500-6000 ns | Normal delta: < +12% | High: > +30%",
@@ -242,6 +270,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.10,
             requiresRoot = false,
+            plainSummary = "Reads every file name in /system/fonts (~200+ files) in one pass, so values are naturally 50-100x larger than 1-file stat() (e.g. 150,000 ns = 0.15 ms). Rises with SuSFS hide lists, OverlayFS, or extra virtual entries.",
             description = "Full enumeration of /system/fonts (0755 readable on API 26-35; automatic fallback to /system/framework or /system/etc) using raw SYS_getdents64. Measures OverlayFS merged-directory cost and SuSFS filldir64 entry filtering.",
             formula = "median(full directory scan ns via syscall(SYS_getdents64))",
             normalOverheadRange = "Normal delta: +2% to +15% | High: > +30%",
@@ -258,6 +287,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.08,
             requiresRoot = false,
+            plainSummary = "Time to read this app's entire memory map. Gets slower when more libraries are injected or kernel map-hiding filters run.",
             description = "Full sequential read time of /proc/self/maps. Scales with total VMA count (Zygisk/LSPosed injections) and kernel sus_maps filtering.",
             formula = "median(full sequential read /proc/self/maps in microseconds)",
             normalOverheadRange = "Normal delta: < +15% | High: > +35%",
@@ -274,6 +304,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.08,
             requiresRoot = false,
+            plainSummary = "Time to list all mounted filesystems visible to a normal app. More stacked mounts slow it down; umount/NoMount keeps it fast.",
             description = "Full read time of /proc/self/mountinfo from unprivileged UID. Reflects mount table depth, OverlayFS/bind layers, and sus_mount/try_umount filtering.",
             formula = "median(full sequential read /proc/self/mountinfo in microseconds)",
             normalOverheadRange = "Normal delta: -10% to +20% (umount can reduce time) | High: > +40%",
@@ -290,6 +321,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.06,
             requiresRoot = false,
+            plainSummary = "Cost of a bare Java/Kotlin-to-C++ call. Very small (tens to low hundreds of ns); spikes if ART/JNI trampolines are hooked.",
             description = "Latency of an empty JNI native transition. Sensitive to ART/JNI trampoline instrumentation from Zygisk or LSPosed.",
             formula = "median(batch_ns / 100) via System.nanoTime() after JIT warmup",
             normalOverheadRange = "Stock: ~15-60 ns | Normal delta: < +15% | High: > +35%",
@@ -306,6 +338,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.05,
             requiresRoot = false,
+            plainSummary = "Speed of dynamic Java reflection dispatch inside Android Runtime (ART). Rises when LSPosed/LSPlant hooks ART methods.",
             description = "Latency of Method.invoke() dispatch in ART. Sensitive to ART method-table hooking frameworks (LSPosed, LSPlant, Pine).",
             formula = "median(batch_ns / 50) for Method.invoke() after JIT warmup",
             normalOverheadRange = "Normal delta: +5% to +25% with LSPosed | High: > +45%",
@@ -322,6 +355,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.07,
             requiresRoot = false,
+            plainSummary = "Round-trip time for this app to talk to system_server over Binder IPC. Heavy system_server LSPosed hooks push this up.",
             description = "Uncached synchronous Binder IPC round-trip to system_server via ActivityManager.getMyMemoryState() (bypasses Android 11+ PropertyInvalidatedCache). Directly exposes system_server LSPosed hooks and Binder contention.",
             formula = "median(t1 - t0 in microseconds) across 60 zero-allocation calls after warmup",
             normalOverheadRange = "Normal delta: +5% to +25% | High: > +50%",
@@ -338,6 +372,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.04,
             requiresRoot = false,
+            plainSummary = "Compares standard libc faccessat() vs direct kernel syscall. Around 1.00x means clean (no userspace hook); >1.25x signals PLT/inline hooking.",
             description = "Ratio of Bionic libc faccessat() latency to raw syscall(SYS_faccessat). Separates userspace PLT/inline hooks (ratio >> 1.2x) from kernel hooks (ratio ~1.0x).",
             formula = "interleaved median(libc_faccessat_ns) / median(raw_SYS_faccessat_ns) (cancels CPU frequency drift)",
             normalOverheadRange = "Normal: 0.95x-1.20x (delta < +15%) | High: > +30%",
@@ -354,6 +389,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.05,
             requiresRoot = false,
+            plainSummary = "Real RAM footprint (PSS) of this app process. Grows when Zygisk or LSPosed injects extra libraries into every app.",
             description = "Proportional Set Size (PSS) of this unprivileged app process. Growth reflects per-app injected libraries from Zygisk/LSPosed.",
             formula = "Pss from /proc/self/smaps_rollup (fallback sum of /proc/self/smaps for Linux 4.14)",
             normalOverheadRange = "Zygisk: +300-3000 KB (< +10%) | High: > +20%",
@@ -370,6 +406,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = false,
+            plainSummary = "Count of mapped memory regions in this app. Extra injected .so modules or hook trampolines increase this number.",
             description = "Total Virtual Memory Areas in /proc/self/maps. Increases when modules map shared libraries or RWX trampolines into every app.",
             formula = "count(non-empty lines in /proc/self/maps)",
             normalOverheadRange = "Zygisk normal: +5 to +40 VMAs (< +8%) | High: > +15%",
@@ -386,6 +423,7 @@ object MetricCatalog {
             direction = Direction.INFO_ONLY,
             compositeWeight = 0.0,
             requiresRoot = false,
+            plainSummary = "How many filesystem mounts a normal app can see. overlay=0 means root module mounts are cleanly hidden or unmounted.",
             description = "Mount entries visible to an unprivileged app UID. Verifies OverlayFS depth and whether umount/sus_mount properly hides root mounts.",
             formula = "count(non-empty lines in /proc/self/mountinfo)",
             normalOverheadRange = "Informational (fewer exposed root mounts is cleaner)",
@@ -402,6 +440,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.05,
             requiresRoot = false,
+            plainSummary = "Percent of probe CPU time spent inside the kernel. Naturally high (~85-96%) because this benchmark is syscall-heavy; compare A/B changes.",
             description = "Share of CPU time spent in kernel mode (ru_stime) during the native probe. Kernel VFS/procfs hooks shift work from user to kernel mode.",
             formula = "(delta_ru_stime / (delta_ru_utime + delta_ru_stime)) * 100 via getrusage(RUSAGE_THREAD)",
             normalOverheadRange = "Normal delta: < +10% relative | High: > +25% relative",
@@ -418,6 +457,7 @@ object MetricCatalog {
             direction = Direction.INFO_ONLY,
             compositeWeight = 0.0,
             requiresRoot = false,
+            plainSummary = "Times the OS paused this probe to run background tasks. Keep under 50 for clean results; >200 means the phone was too busy.",
             description = "Number of forced preemptions (ru_nivcsw) during the native probe. High values signal background scheduler contention.",
             formula = "ru_nivcsw_end - ru_nivcsw_start via getrusage(RUSAGE_THREAD)",
             normalOverheadRange = "Idle device: < 50 csw | High contention: > 200 csw",
@@ -434,6 +474,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.04,
             requiresRoot = true,
+            plainSummary = "RAM used by the Linux kernel itself for cached paths, mounts, and root/SuSFS structures. Lower means lighter kernel memory overhead.",
             description = "Total kernel Slab allocation (dentry, inode, mount, KSU/SuSFS objects). Tracks kernel-space RAM overhead directly.",
             formula = "Slab field from /proc/meminfo (with SReclaimable & SUnreclaim breakdown)",
             normalOverheadRange = "SuSFS/KSU normal: +0.5-6 MB (< +8%) | High: > +18%",
@@ -450,6 +491,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.04,
             requiresRoot = true,
+            plainSummary = "RAM used by Android's app-spawning template (Zygote). Zygisk & LSPosed load here first, affecting every app launched afterward.",
             description = "Combined PSS of zygote64/zygote. Overhead from ReZygisk, ZygiskNext, Magisk Zygisk, and LSPosed accumulates here and propagates to forked apps.",
             formula = "sum(Pss KB) from /proc/<zygote_pid>/smaps_rollup (or smaps fallback)",
             normalOverheadRange = "Zygisk: +1.5-12 MB (< +10%) | LSPosed: +4-20 MB | High: > +20%",
@@ -466,6 +508,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = true,
+            plainSummary = "RAM used by Android's core system service manager. Rises when LSPosed modules hook system framework services.",
             description = "PSS of system_server. Sensitive to LSPosed modules hooking Android system framework services.",
             formula = "Pss KB from /proc/<system_server_pid>/smaps_rollup (or smaps fallback)",
             normalOverheadRange = "LSPosed normal: +5-35 MB (< +12%) | High: > +25%",
@@ -482,6 +525,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = true,
+            plainSummary = "Total time from kernel boot until Android finishes booting (1,000 ms = 1 s). Compare before/after adding modules.",
             description = "Monotonic boot duration from kernel start to sys.boot_completed=1 (captured by zero-daemon aom-collector or ro.boottime.* fallback).",
             formula = "uptime_ms at sys.boot_completed=1 via /proc/uptime",
             normalOverheadRange = "Single module: +20-250 ms | Multi-module: +0.3-3 s (< +10%) | High: > +20%",
@@ -498,6 +542,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = true,
+            plainSummary = "Early boot checkpoint where slow module scripts directly stall phone startup. Lower is faster boot.",
             description = "Monotonic timestamp at post-fs-data.sh. Because this stage blocks Android init, slow module or SuSFS scripts here delay total boot linearly.",
             formula = "uptime_ms captured in post-fs-data.sh by aom-collector",
             normalOverheadRange = "SuSFS/module normal: +50-500 ms (< +12%) | High: > +25%",
@@ -514,6 +559,7 @@ object MetricCatalog {
             direction = Direction.LOWER_IS_BETTER,
             compositeWeight = 0.0,
             requiresRoot = true,
+            plainSummary = "Real app launch time from completely closed state. Reflects actual slowdown users feel when opening apps.",
             description = "Median TotalTime for 3 forced cold starts (am force-stop + am start -W). Measures real user-perceived launch overhead.",
             formula = "median(TotalTime ms) across 3 runs of am start -W",
             normalOverheadRange = "Zygisk: +10-60 ms | LSPosed: +30-150 ms (< +12%) | High: > +25%",
@@ -525,6 +571,85 @@ object MetricCatalog {
     )
 
     val byKey: Map<String, MetricSpec> = all.associateBy { it.key }
+
+    val unitGuide: List<UnitGuideItem> = listOf(
+        UnitGuideItem(
+            symbol = "ns",
+            name = "Nanosecond",
+            scale = "1,000 ns = 1 us | 1,000,000 ns = 1 ms",
+            meaning = "Used for ultra-fast kernel/JNI calls. Lower is faster. Large ns numbers like 150,000 ns are still just 0.15 ms."
+        ),
+        UnitGuideItem(
+            symbol = "us",
+            name = "Microsecond",
+            scale = "1,000 us = 1 ms",
+            meaning = "Used for Binder IPC and full /proc file reads. Lower is faster (e.g. 500 us = 0.50 ms)."
+        ),
+        UnitGuideItem(
+            symbol = "ms",
+            name = "Millisecond",
+            scale = "1,000 ms = 1 second",
+            meaning = "Used for boot stages and app cold-start time. Lower means faster boot and snappier app launches."
+        ),
+        UnitGuideItem(
+            symbol = "KB",
+            name = "Kilobyte",
+            scale = "1,024 KB = 1 MB",
+            meaning = "Used for RAM footprint (PSS & kernel Slab). Lower means less memory consumed."
+        ),
+        UnitGuideItem(
+            symbol = "x",
+            name = "Latency Ratio",
+            scale = "libc / raw syscall",
+            meaning = "~1.00x means clean (no userspace PLT/inline hook). Above 1.25x signals userspace interception."
+        ),
+        UnitGuideItem(
+            symbol = "Delta %",
+            name = "A/B Change",
+            scale = "(B - A) / A x 100%",
+            meaning = "Positive (+) means Target B is slower/heavier (overhead). Negative (-) means Target B is faster/lighter."
+        ),
+        UnitGuideItem(
+            symbol = "CV% & SNR",
+            name = "Stability & Confidence",
+            scale = "CV < 5% stable | SNR >= 2.0 real",
+            meaning = "CV% shows sample jitter (lower = cleaner). SIGNIFICANT means SNR >= 2.0 and |Delta%| >= 3%; NOISE means ignore."
+        ),
+        UnitGuideItem(
+            symbol = "csw / VMAs",
+            name = "Contention & Maps",
+            scale = "Idle < 50 csw | Busy > 200 csw",
+            meaning = "csw counts forced CPU interruptions during a run. High csw means background apps skewed timing — re-run idle."
+        )
+    )
+
+    fun formatValueWithFriendlyUnit(value: Double, unit: String): String {
+        if (!value.isFinite()) return "N/A"
+        val a = abs(value)
+        return when (unit) {
+            "ns" -> when {
+                a >= 100_000.0 -> "%,.0f ns (%.2f ms)".format(Locale.US, value, value / 1_000_000.0)
+                a >= 1_000.0 -> "%,.1f ns (%.2f us)".format(Locale.US, value, value / 1_000.0)
+                else -> "%.2f ns".format(Locale.US, value)
+            }
+            "us" -> when {
+                a >= 1_000.0 -> "%,.1f us (%.2f ms)".format(Locale.US, value, value / 1_000.0)
+                else -> "%.2f us".format(Locale.US, value)
+            }
+            "ms" -> when {
+                a >= 1_000.0 -> "%,.0f ms (%.2f s)".format(Locale.US, value, value / 1_000.0)
+                else -> "%.1f ms".format(Locale.US, value)
+            }
+            "KB" -> when {
+                a >= 1_024.0 -> "%,.0f KB (%.1f MB)".format(Locale.US, value, value / 1_024.0)
+                else -> "%.0f KB".format(Locale.US, value)
+            }
+            "x" -> "%.3fx".format(Locale.US, value)
+            "%" -> "%.1f%%".format(Locale.US, value)
+            "VMAs", "mounts", "csw" -> "%,.0f %s".format(Locale.US, value, unit)
+            else -> "%.2f %s".format(Locale.US, value, unit)
+        }
+    }
 
     val stackReferences: List<StackReferenceBand> = listOf(
         StackReferenceBand(
