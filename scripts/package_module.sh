@@ -9,6 +9,7 @@ VERSION="$(grep '^version=' "$ROOT_DIR/module/module.prop" | cut -d'=' -f2)"
 ZIP_NAME="aom-collector-${VERSION}.zip"
 
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 rm -f "$OUT_DIR/$ZIP_NAME" "$OUT_DIR/$ZIP_NAME.sha256"
 
 (
