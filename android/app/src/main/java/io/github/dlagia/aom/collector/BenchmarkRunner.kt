@@ -173,8 +173,8 @@ class BenchmarkRunner(private val context: Context) {
             currentCoroutineContext().ensureActive()
 
             if (mode == RunMode.ROOT_FULL) {
-                onProgress(0.85f, "Running Cold-Start Benchmark (am start -W, 3 runs)...")
-                collectColdStartMetric(coldStartComponent, metrics, warnings)
+                onProgress(0.85f, "Running Cold-Start Benchmark (target opens 3x on screen, then returns here)...")
+                collectColdStartMetric(coldStartComponent, metrics, warnings, onProgress)
             }
         }
 
@@ -297,27 +297,44 @@ class BenchmarkRunner(private val context: Context) {
     private suspend fun collectColdStartMetric(
         component: String,
         metrics: MutableMap<String, MetricMeasurement>,
-        warnings: MutableList<String>
+        warnings: MutableList<String>,
+        onProgress: (Float, String) -> Unit
     ) {
-        if (!SafeSuExecutor.isValidComponent(component)) {
-            warnings += "Invalid cold-start component format: $component"
+        val validationError = validateColdStartTarget(component, context.packageName)
+        if (validationError != null) {
+            warnings += validationError
             return
         }
         val pkg = component.substringBefore('/')
-        if (!SafeSuExecutor.isValidPackage(pkg)) {
-            warnings += "Invalid cold-start package name: $pkg"
-            return
-        }
         val times = mutableListOf<Double>()
-        repeat(3) {
-            currentCoroutineContext().ensureActive()
-            SafeSuExecutor.runSu("am force-stop $pkg", 4000L)
-            delay(600L)
-            currentCoroutineContext().ensureActive()
-            val startRes = SafeSuExecutor.runSu("am start -W -n $component", 10000L)
-            if (startRes.ok) {
-                val ms = ProcParsers.parseAmStartTotalTimeMs(startRes.stdout)
-                if (ms != null) times += ms
+        var launchedTarget = false
+        try {
+            repeat(3) { idx ->
+                currentCoroutineContext().ensureActive()
+                onProgress(
+                    0.85f + (idx * 0.04f),
+                    "Cold-Start run ${idx + 1}/3: launching $pkg (will return here automatically)..."
+                )
+                SafeSuExecutor.runSu("am force-stop $pkg", 4000L)
+                delay(600L)
+                currentCoroutineContext().ensureActive()
+                launchedTarget = true
+                val startRes = SafeSuExecutor.runSu("am start -W -n $component", 10000L)
+                if (startRes.ok) {
+                    val ms = ProcParsers.parseAmStartTotalTimeMs(startRes.stdout)
+                    if (ms != null) times += ms
+                }
+            }
+        } finally {
+            if (launchedTarget) {
+                val selfPkg = context.packageName
+                if (SafeSuExecutor.isValidPackage(selfPkg)) {
+                    // FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_REORDER_TO_FRONT (0x30020000)
+                    SafeSuExecutor.runSu(
+                        "am start -n $selfPkg/.ui.MainActivity -f 0x30020000",
+                        4000L
+                    )
+                }
             }
         }
         if (times.isNotEmpty()) {
@@ -330,6 +347,22 @@ class BenchmarkRunner(private val context: Context) {
             )
         } else {
             warnings += "Cold-start benchmark failed for $component."
+        }
+    }
+
+    companion object {
+        internal fun validateColdStartTarget(component: String, selfPackageName: String): String? {
+            if (!SafeSuExecutor.isValidComponent(component)) {
+                return "Invalid cold-start component format: $component"
+            }
+            val pkg = component.substringBefore('/')
+            if (!SafeSuExecutor.isValidPackage(pkg)) {
+                return "Invalid cold-start package name: $pkg"
+            }
+            if (pkg == selfPackageName) {
+                return "Cold-start target cannot be Android Overhead Meter itself ($pkg)."
+            }
+            return null
         }
     }
 }

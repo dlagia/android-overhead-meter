@@ -3,10 +3,19 @@ package io.github.dlagia.aom.model
 import java.util.Locale
 import kotlin.math.abs
 
-enum class RunMode(val label: String) {
-    AUTO("Auto (Non-Root + Root if available)"),
-    NON_ROOT_ONLY("Non-Root Only (Unprivileged App UID)"),
-    ROOT_FULL("Root Full (+ Cold-Start & Kernel Audit)")
+enum class RunMode(val label: String, val summary: String) {
+    AUTO(
+        label = "Auto (Non-Root + Root if available)",
+        summary = "Recommended: measures all Non-Root + Root metrics (SuSFS, Mount Mode, Slab, Zygote, Boot) if su is granted. Stays inside this app."
+    ),
+    NON_ROOT_ONLY(
+        label = "Non-Root Only (Unprivileged App UID)",
+        summary = "Unprivileged App UID only (never calls su). Measures VFS, procfs, PLT, JNI, ART, Binder, and app RAM."
+    ),
+    ROOT_FULL(
+        label = "Root Full (+ Cold-Start & Kernel Audit)",
+        summary = "Includes all Root metrics plus a 3x Cold-Start test: opens the target app (default: Settings) 3 times on screen, then returns here automatically."
+    )
 }
 
 enum class RunQuality(val label: String) {

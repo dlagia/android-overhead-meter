@@ -343,11 +343,19 @@ private fun MeasureTab(
                             )
                         }
                     }
+                    Text(
+                        state.selectedMode.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (state.selectedMode == RunMode.ROOT_FULL) {
                         OutlinedTextField(
                             value = state.coldStartComponent,
                             onValueChange = vm::setColdStartComponent,
                             label = { Text("Cold-Start Target (package/.Activity)") },
+                            supportingText = {
+                                Text("Normal behavior: target app (e.g. Settings) will open 3 times on screen to time cold launch, then return here. Use AUTO to skip Cold-Start.")
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
