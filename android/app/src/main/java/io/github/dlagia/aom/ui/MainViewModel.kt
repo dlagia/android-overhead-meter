@@ -233,6 +233,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val includeRoot = state.selectedMode != RunMode.NON_ROOT_ONLY
+                    // Validate prerequisites before opening the SAF output stream so failed exports
+                    // never leave 0-byte empty files on device storage.
+                    val cmpReport = if (format == ExportFormat.COMPARE_MD) {
+                        state.comparisonReport
+                            ?: error("Select two distinct snapshots in A/B Delta first.")
+                    } else {
+                        state.comparisonReport
+                    }
+                    val multiReport = if (format == ExportFormat.MULTI_MD) {
+                        state.multiModuleReport
+                            ?: error("Select Baseline, >=2 Singles, and Combined in Multi-Mod first.")
+                    } else {
+                        state.multiModuleReport
+                    }
                     val out = appContext.contentResolver.openOutputStream(uri, "wt")
                         ?: error("Unable to open destination file stream.")
                     out.use { stream ->
@@ -253,25 +267,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 val sysAudit = LogExporter.collectSystemAuditDump(includeRoot)
                                 val logText = LogExporter.buildDiagnosticLog(
                                     snapshots = state.snapshots,
-                                    comparison = state.comparisonReport,
-                                    multiModule = state.multiModuleReport,
+                                    comparison = cmpReport,
+                                    multiModule = multiReport,
                                     rootAuditLog = sysAudit
                                 )
                                 stream.write(logText.toByteArray(StandardCharsets.UTF_8))
                             }
                             ExportFormat.COMPARE_MD -> {
-                                val cmp = state.comparisonReport
-                                    ?: error("Select two distinct snapshots in A/B Delta first.")
                                 stream.write(
-                                    LogExporter.buildComparisonMarkdownText(cmp)
+                                    LogExporter.buildComparisonMarkdownText(cmpReport!!)
                                         .toByteArray(StandardCharsets.UTF_8)
                                 )
                             }
                             ExportFormat.MULTI_MD -> {
-                                val multi = state.multiModuleReport
-                                    ?: error("Select Baseline, >=2 Singles, and Combined in Multi-Mod first.")
                                 stream.write(
-                                    LogExporter.buildMultiModuleMarkdownText(multi)
+                                    LogExporter.buildMultiModuleMarkdownText(multiReport!!)
                                         .toByteArray(StandardCharsets.UTF_8)
                                 )
                             }
@@ -280,8 +290,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 LogExporter.writeFullZipBundle(
                                     output = stream,
                                     snapshots = state.snapshots,
-                                    comparison = state.comparisonReport,
-                                    multiModule = state.multiModuleReport,
+                                    comparison = cmpReport,
+                                    multiModule = multiReport,
                                     rootAuditLog = sysAudit
                                 )
                             }

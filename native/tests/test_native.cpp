@@ -65,10 +65,53 @@ void test_delta_and_interaction() {
     const auto d_zero = aom::compute_delta(zero_base, target_sig);
     expect_true(!d_zero.pct_defined, "zero baseline guards division by zero");
 
+    // Quantized ARM timer (e.g., 13 MHz = 77 ns tick) can yield MAD == 0;
+    // effective sigma fallback (IQR / 1.3490 & 0.5% floor) must prevent fake SNR explosions.
+    const auto q_base = aom::compute_stats({2077.0, 2154.0, 2154.0, 2154.0, 2231.0});
+    const auto q_tick = aom::compute_stats({2154.0, 2231.0, 2231.0, 2231.0, 2308.0});
+    const auto q_real = aom::compute_stats({2500.0, 2577.0, 2577.0, 2577.0, 2654.0});
+    expect_near(q_base.mad, 0.0, 1e-9, "quantized base has MAD == 0");
+    const auto d_tick = aom::compute_delta(q_base, q_tick);
+    expect_true(d_tick.snr < 2.0, "quantized 1-tick shift does not explode SNR");
+    expect_true(d_tick.significance != aom::Significance::SIGNIFICANT, "1-tick jitter is not SIGNIFICANT");
+    const auto d_real = aom::compute_delta(q_base, q_real);
+    expect_true(d_real.significance == aom::Significance::SIGNIFICANT, "real +20% shift is SIGNIFICANT");
+
     // Multi-module super-linear interaction test:
     // Module A = +10ms, Module B = +15ms, Combined = +35ms => Interaction = +10ms
     const double interaction = aom::compute_interaction_overhead(35.0, {10.0, 15.0});
     expect_near(interaction, 10.0, 1e-9, "interaction overhead == +10");
+}
+
+void test_maps_hook_marker_boundaries() {
+    const std::string clean_maps =
+        "7bc8d59000-7bc8d5a000 r-xp 00000000 fd:01 2981 /system/lib64/libvndksupport.so\n"
+        "7bc8d60000-7bc8d61000 r--p 00000000 fd:01 2982 /system/fonts/Alpine-Regular.ttf\n"
+        "7bc8d70000-7bc8d71000 r-xp 00000000 fd:01 2983 /system/lib64/libspine.so\n"
+        "7bc8d80000-7bc8d81000 rw-p 00000000 00:00 0\n";
+    const auto clean = aom::audit_maps_content(clean_maps, clean_maps.size());
+    expect_true(clean.total_vmas == 4, "clean maps counted 4 VMAs");
+    expect_true(clean.detected_hook_markers.empty(),
+                "libvndksupport.so / Alpine / libspine must NOT trigger false-positive hook markers");
+
+    const std::string hooked_maps =
+        "7bc8d59000-7bc8d5a000 r-xp 00000000 fd:01 100 /data/adb/modules/rezygisk/zygisk/arm64-v8a.so\n"
+        "7bc8d60000-7bc8d61000 r-xp 00000000 fd:01 101 /data/local/tmp/libpine.so\n"
+        "7bc8d70000-7bc8d71000 r-xp 00000000 fd:01 102 /data/adb/ksu/libksu.so\n"
+        "7bc8d80000-7bc8d81000 rwxp 00000000 00:00 0 [anon:lsplant]\n";
+    const auto hooked = aom::audit_maps_content(hooked_maps, hooked_maps.size());
+    auto has_marker = [&](const std::string& m) {
+        for (const auto& x : hooked.detected_hook_markers) {
+            if (x == m) return true;
+        }
+        return false;
+    };
+    expect_true(has_marker("rezygisk"), "detects rezygisk");
+    expect_true(has_marker("zygisk"), "detects zygisk");
+    expect_true(has_marker("pine"), "detects libpine.so");
+    expect_true(has_marker("ksu"), "detects /ksu/libksu.so");
+    expect_true(has_marker("lsplant"), "detects [anon:lsplant]");
+    expect_true(hooked.anon_rwx_vmas == 1, "counts anon rwx VMA");
 }
 
 void test_json_escape() {
@@ -97,6 +140,8 @@ void test_probe_and_zero_fd_leak() {
     expect_true(report.stat_existing_ns.count == 40, "stat_existing collected 40 samples");
     expect_true(report.stat_sus_paths_ns.count == 40, "stat_sus_paths collected 40 samples");
     expect_true(report.open_close_existing_ns.count == 40, "open_close collected 40 samples");
+    expect_true(!report.scan_dir_used.empty() && report.scan_dir_entry_count > 0,
+                "getdents64 resolved readable directory with entries > 0");
     expect_true(report.maps_audit.ok && report.maps_audit.total_vmas > 0, "maps_audit parsed VMAs");
     expect_true(report.mountinfo_audit.ok && report.mountinfo_audit.total_mounts > 0, "mountinfo parsed");
     expect_true(report.self_memory.ok && report.self_memory.rss_kb > 0, "self_memory parsed");
@@ -104,7 +149,18 @@ void test_probe_and_zero_fd_leak() {
     const std::string json = aom::probe_report_to_json(report);
     expect_true(!json.empty() && json.front() == '{' && json.back() == '}', "valid JSON envelope");
     expect_true(json.find("\"stat_sus_paths_ns\"") != std::string::npos, "JSON includes sus_paths");
+    expect_true(json.find("\"scan_dir_used\"") != std::string::npos, "JSON includes scan_dir_used");
     expect_true(json.find("\"rusage_nivcsw\"") != std::string::npos, "JSON includes context switches");
+
+    // Verify unreadable scan_dir falls back cleanly without FD leaks.
+    aom::ProbeConfig fallback_cfg = cfg;
+    fallback_cfg.vfs_iterations = 10;
+    fallback_cfg.procfs_iterations = 5;
+    fallback_cfg.syscall_iterations = 20;
+    fallback_cfg.scan_dir = "/nonexistent_aom_dir_12345";
+    const aom::ProbeReport fb_report = aom::run_native_probe(fallback_cfg);
+    expect_true(aom::count_open_fds() == fds_before, "zero FD leak after fallback scan_dir");
+    expect_true(fb_report.scan_dir_entry_count > 0, "fallback scan_dir enumerates entries");
 
     // Non-finite doubles must serialize as 0 rather than NaN/inf invalid JSON tokens.
     aom::ProbeReport bad_report;
@@ -127,6 +183,7 @@ void test_probe_and_zero_fd_leak() {
 int main() {
     test_stats_core();
     test_delta_and_interaction();
+    test_maps_hook_marker_boundaries();
     test_json_escape();
     test_probe_and_zero_fd_leak();
 

@@ -122,52 +122,57 @@ SelfMemorySummary parse_self_memory() {
     return mem;
 }
 
-MapsAudit audit_self_maps(const std::string& content, size_t bytes_read) {
-    MapsAudit audit;
-    audit.ok = true;
-    audit.total_bytes_read = bytes_read;
+bool is_alnum_ascii(char ch) {
+    const auto c = static_cast<unsigned char>(ch);
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+}
 
-    static const char* kHookKeywords[] = {
-        "zygisk", "rezygisk", "lsposed", "lspd", "riru",
-        "lsplant", "pine", "dobby", "shadowhook", "frida",
-        "edxposed", "substrate", "magisk", "ksu"
-    };
-
-    std::istringstream iss(content);
-    std::string line;
-    while (std::getline(iss, line)) {
-        if (line.empty()) {
-            continue;
-        }
-        ++audit.total_vmas;
-
-        const size_t first_space = line.find(' ');
-        std::string perms;
-        if (first_space != std::string::npos && first_space + 5 <= line.size()) {
-            perms = line.substr(first_space + 1, 4);
-        }
-        const bool is_rwx = (perms == "rwxp");
-        const bool has_path = (line.find('/') != std::string::npos);
-        if (is_rwx && !has_path) {
-            ++audit.anon_rwx_vmas;
-        }
-        if (line.find(".so") != std::string::npos) {
-            ++audit.shared_lib_vmas;
-        }
-
-        const std::string lower = to_lower_copy(line);
-        for (const char* kw : kHookKeywords) {
-            if (lower.find(kw) != std::string::npos) {
-                const std::string marker(kw);
-                if (std::find(audit.detected_hook_markers.begin(),
-                              audit.detected_hook_markers.end(),
-                              marker) == audit.detected_hook_markers.end()) {
-                    audit.detected_hook_markers.push_back(marker);
-                }
-            }
-        }
+// Extracts the optional pathname column (field 6+) from a /proc/self/maps line.
+std::string extract_maps_pathname(const std::string& line) {
+    size_t pos = 0;
+    const size_t n = line.size();
+    for (int field = 0; field < 5; ++field) {
+        while (pos < n && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+        if (pos >= n) return {};
+        while (pos < n && line[pos] != ' ' && line[pos] != '\t') ++pos;
     }
-    return audit;
+    while (pos < n && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+    return pos < n ? line.substr(pos) : std::string{};
+}
+
+// Boundary-aware matcher: prevents false positives like "ksu" inside "libvndksupport.so"
+// or "pine" inside "Alpine-Regular.ttf" while still matching "/libpine.so", "/ksu/", "[anon:lsplant]".
+bool match_hook_token(const std::string& path_lower, const char* token, bool strict_right) {
+    const size_t tlen = std::strlen(token);
+    if (tlen == 0 || path_lower.size() < tlen) {
+        return false;
+    }
+    size_t pos = 0;
+    while ((pos = path_lower.find(token, pos)) != std::string::npos) {
+        bool left_ok = (pos == 0) || !is_alnum_ascii(path_lower[pos - 1]);
+        if (!left_ok && pos >= 3 && path_lower.compare(pos - 3, 3, "lib") == 0) {
+            left_ok = (pos == 3) || !is_alnum_ascii(path_lower[pos - 4]);
+        }
+        const size_t end = pos + tlen;
+        bool right_ok = (end == path_lower.size()) || !is_alnum_ascii(path_lower[end]);
+        if (!right_ok && !strict_right) {
+            const auto next = static_cast<unsigned char>(path_lower[end]);
+            right_ok = (next >= '0' && next <= '9');
+        }
+        if (left_ok && right_ok) {
+            return true;
+        }
+        ++pos;
+    }
+    return false;
+}
+
+bool is_readable_dir(const char* path) {
+    if (path == nullptr || *path == '\0') {
+        return false;
+    }
+    UniqueFd fd(::open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    return fd.valid();
 }
 
 MountInfoAudit audit_mountinfo(const std::string& content, size_t bytes_read) {
@@ -266,6 +271,85 @@ SampleStats bench_ns(clockid_t clk, uint32_t warmup, uint32_t iters, Fn&& fn) {
     return compute_stats(samples);
 }
 
+// Batched timing reduces coarse ARM generic timer quantization (e.g., 13 MHz = 77 ns/tick)
+// and amortizes clock_gettime() overhead across `calls_per_batch` invocations.
+template <typename Fn>
+SampleStats bench_batched_ns(
+    clockid_t clk,
+    uint32_t warmup_batches,
+    uint32_t iters,
+    uint32_t calls_per_batch,
+    Fn&& fn) {
+    const uint32_t safe_iters = iters == 0 ? 1u : iters;
+    const uint32_t batch = calls_per_batch == 0 ? 1u : calls_per_batch;
+    for (uint32_t w = 0; w < warmup_batches; ++w) {
+        for (uint32_t k = 0; k < batch; ++k) {
+            fn();
+        }
+    }
+    std::vector<double> samples;
+    samples.reserve(safe_iters);
+    const double denom = static_cast<double>(batch);
+    for (uint32_t i = 0; i < safe_iters; ++i) {
+        const int64_t t0 = now_ns(clk);
+        for (uint32_t k = 0; k < batch; ++k) {
+            fn();
+        }
+        const int64_t t1 = now_ns(clk);
+        if (t1 >= t0) {
+            samples.push_back(static_cast<double>(t1 - t0) / denom);
+        }
+    }
+    return compute_stats(samples);
+}
+
+// Alternates (A, B) and (B, A) order across batches to cancel CPU frequency ramp / thermal drift.
+template <typename FnA, typename FnB>
+void bench_interleaved_batched_ns(
+    clockid_t clk,
+    uint32_t warmup_batches,
+    uint32_t iters,
+    uint32_t calls_per_batch,
+    FnA&& fn_a,
+    FnB&& fn_b,
+    SampleStats& out_a,
+    SampleStats& out_b) {
+    const uint32_t safe_iters = iters == 0 ? 1u : iters;
+    const uint32_t batch = calls_per_batch == 0 ? 1u : calls_per_batch;
+    for (uint32_t w = 0; w < warmup_batches; ++w) {
+        for (uint32_t k = 0; k < batch; ++k) fn_a();
+        for (uint32_t k = 0; k < batch; ++k) fn_b();
+    }
+    std::vector<double> samples_a;
+    std::vector<double> samples_b;
+    samples_a.reserve(safe_iters);
+    samples_b.reserve(safe_iters);
+    const double denom = static_cast<double>(batch);
+
+    auto measure_one = [&](auto&& fn, std::vector<double>& dest) {
+        const int64_t t0 = now_ns(clk);
+        for (uint32_t k = 0; k < batch; ++k) {
+            fn();
+        }
+        const int64_t t1 = now_ns(clk);
+        if (t1 >= t0) {
+            dest.push_back(static_cast<double>(t1 - t0) / denom);
+        }
+    };
+
+    for (uint32_t i = 0; i < safe_iters; ++i) {
+        if ((i & 1u) == 0u) {
+            measure_one(fn_a, samples_a);
+            measure_one(fn_b, samples_b);
+        } else {
+            measure_one(fn_b, samples_b);
+            measure_one(fn_a, samples_a);
+        }
+    }
+    out_a = compute_stats(samples_a);
+    out_b = compute_stats(samples_b);
+}
+
 template <typename Fn>
 SampleStats bench_us(clockid_t clk, uint32_t warmup, uint32_t iters, Fn&& fn) {
     const uint32_t safe_iters = iters == 0 ? 1u : iters;
@@ -311,6 +395,65 @@ void write_stats_json(std::ostringstream& os, const SampleStats& s) {
 }
 
 }  // namespace
+
+MapsAudit audit_maps_content(const std::string& content, size_t bytes_read) {
+    MapsAudit audit;
+    audit.ok = true;
+    audit.total_bytes_read = bytes_read;
+
+    struct KeywordSpec {
+        const char* token;
+        bool strict_right;
+    };
+    static const KeywordSpec kHookKeywords[] = {
+        {"zygisk", false}, {"rezygisk", false}, {"lsposed", false},
+        {"lspd", true}, {"riru", true}, {"lsplant", false},
+        {"pine", true}, {"dobby", true}, {"shadowhook", false},
+        {"frida", false}, {"edxposed", false}, {"substrate", false},
+        {"magisk", false}, {"kernelsu", false}, {"ksud", true},
+        {"ksu", true}, {"susfs", false}
+    };
+
+    std::istringstream iss(content);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.empty()) {
+            continue;
+        }
+        ++audit.total_vmas;
+
+        const size_t first_space = line.find(' ');
+        std::string perms;
+        if (first_space != std::string::npos && first_space + 5 <= line.size()) {
+            perms = line.substr(first_space + 1, 4);
+        }
+        const std::string pathname = extract_maps_pathname(line);
+        const bool is_rwx = (perms == "rwxp");
+        const bool has_path = (pathname.find('/') != std::string::npos);
+        if (is_rwx && !has_path) {
+            ++audit.anon_rwx_vmas;
+        }
+        if (pathname.find(".so") != std::string::npos) {
+            ++audit.shared_lib_vmas;
+        }
+        if (pathname.empty()) {
+            continue;
+        }
+
+        const std::string lower_path = to_lower_copy(pathname);
+        for (const auto& kw : kHookKeywords) {
+            if (match_hook_token(lower_path, kw.token, kw.strict_right)) {
+                const std::string marker(kw.token);
+                if (std::find(audit.detected_hook_markers.begin(),
+                              audit.detected_hook_markers.end(),
+                              marker) == audit.detected_hook_markers.end()) {
+                    audit.detected_hook_markers.push_back(marker);
+                }
+            }
+        }
+    }
+    return audit;
+}
 
 std::string escape_json(const std::string& s) {
     std::string out;
@@ -364,61 +507,86 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
     const ClockState clock_state = select_clock();
     report.clock_source = clock_state.name;
 
+#ifdef RUSAGE_THREAD
+    constexpr int kRusageWho = RUSAGE_THREAD;
+#else
+    constexpr int kRusageWho = RUSAGE_SELF;
+#endif
     struct rusage ru_start {};
     struct rusage ru_end {};
-    (void)::getrusage(RUSAGE_SELF, &ru_start);
+    (void)::getrusage(kRusageWho, &ru_start);
 
-    // Resolve accessible fallback paths if default Android paths are absent (e.g. Linux host test).
+    // Resolve accessible fallback paths if default Android paths are absent or unreadable.
     std::string existing_path = cfg.existing_file;
     struct stat probe_st {};
     if (::stat(existing_path.c_str(), &probe_st) != 0) {
         existing_path = "/proc/version";
     }
-    std::string scan_dir = cfg.scan_dir;
-    if (::stat(scan_dir.c_str(), &probe_st) != 0 || !S_ISDIR(probe_st.st_mode)) {
-        scan_dir = "/usr/bin";
-        if (::stat(scan_dir.c_str(), &probe_st) != 0 || !S_ISDIR(probe_st.st_mode)) {
-            scan_dir = "/bin";
+
+    const char* dir_candidates[] = {
+        cfg.scan_dir.c_str(),
+        "/system/fonts",
+        "/system/framework",
+        "/system/etc",
+        "/usr/bin",
+        "/bin"
+    };
+    std::string scan_dir;
+    for (const char* cand : dir_candidates) {
+        if (is_readable_dir(cand)) {
+            scan_dir = cand;
+            break;
         }
     }
+    report.scan_dir_used = scan_dir;
 
-    // 1. VFS stat() on existing system file
-    report.stat_existing_ns = bench_ns(clock_state.clk, cfg.vfs_warmup, cfg.vfs_iterations, [&]() {
-        struct stat st {};
-        const int rc = ::stat(existing_path.c_str(), &st);
-        g_sink += static_cast<uint64_t>(rc == 0 ? st.st_ino : 1);
-    });
+    const uint32_t vfs_warmup_batches = std::max<uint32_t>(4u, std::min<uint32_t>(cfg.vfs_warmup, 20u));
+    constexpr uint32_t kVfsBatch = 16u;
 
-    // 2. VFS stat() on SuSFS / root-hide probe paths (averaged per batch, recorded per-path call)
-    if (!cfg.sus_probe_paths.empty()) {
-        size_t idx = 0;
-        report.stat_sus_paths_ns = bench_ns(clock_state.clk, cfg.vfs_warmup, cfg.vfs_iterations, [&]() {
-            const std::string& p = cfg.sus_probe_paths[idx % cfg.sus_probe_paths.size()];
-            ++idx;
+    // 1. VFS stat() on existing system file (batched to eliminate coarse ARM timer quantization)
+    report.stat_existing_ns = bench_batched_ns(
+        clock_state.clk, vfs_warmup_batches, cfg.vfs_iterations, kVfsBatch, [&]() {
             struct stat st {};
-            const int rc = ::stat(p.c_str(), &st);
-            g_sink += static_cast<uint64_t>(rc == 0 ? st.st_size : errno);
+            const int rc = ::stat(existing_path.c_str(), &st);
+            g_sink += static_cast<uint64_t>(rc == 0 ? st.st_ino : 1);
         });
+
+    // 2. VFS stat() on SuSFS / root-hide probe paths (each batch covers exact full rotations of all paths)
+    if (!cfg.sus_probe_paths.empty()) {
+        const uint32_t path_count = static_cast<uint32_t>(cfg.sus_probe_paths.size());
+        const uint32_t sus_batch = std::max<uint32_t>(path_count, path_count * 3u);
+        size_t idx = 0;
+        report.stat_sus_paths_ns = bench_batched_ns(
+            clock_state.clk, vfs_warmup_batches, cfg.vfs_iterations, sus_batch, [&]() {
+                const std::string& p = cfg.sus_probe_paths[idx % cfg.sus_probe_paths.size()];
+                ++idx;
+                struct stat st {};
+                const int rc = ::stat(p.c_str(), &st);
+                g_sink += static_cast<uint64_t>(rc == 0 ? st.st_size : errno);
+            });
     }
 
     // 3. VFS openat() + close() on existing read-only file (RAII guarantees 0 FD leaks)
-    report.open_close_existing_ns = bench_ns(clock_state.clk, cfg.vfs_warmup, cfg.vfs_iterations, [&]() {
-        UniqueFd fd(::openat(AT_FDCWD, existing_path.c_str(), O_RDONLY | O_CLOEXEC));
-        g_sink += static_cast<uint64_t>(fd.valid() ? fd.get() : errno);
-    });
+    report.open_close_existing_ns = bench_batched_ns(
+        clock_state.clk, vfs_warmup_batches, cfg.vfs_iterations, kVfsBatch, [&]() {
+            UniqueFd fd(::openat(AT_FDCWD, existing_path.c_str(), O_RDONLY | O_CLOEXEC));
+            g_sink += static_cast<uint64_t>(fd.valid() ? fd.get() : errno);
+        });
 
     // 4. VFS getdents64() directory enumeration (triggers overlayfs merge + SuSFS filldir hooks)
     const uint32_t dir_iters = std::min<uint32_t>(cfg.procfs_iterations, 80u);
     const uint32_t dir_warmup = std::min<uint32_t>(cfg.procfs_warmup, 10u);
     uint64_t last_entries = 0;
-    report.getdents64_dir_ns = bench_ns(clock_state.clk, dir_warmup, dir_iters, [&]() {
-        bool ok = false;
-        const uint64_t n = scan_directory_getdents64(scan_dir.c_str(), ok);
-        if (ok) {
-            last_entries = n;
-        }
-        g_sink += n;
-    });
+    if (!scan_dir.empty()) {
+        report.getdents64_dir_ns = bench_ns(clock_state.clk, dir_warmup, dir_iters, [&]() {
+            bool ok = false;
+            const uint64_t n = scan_directory_getdents64(scan_dir.c_str(), ok);
+            if (ok) {
+                last_entries = n;
+            }
+            g_sink += n;
+        });
+    }
     report.scan_dir_entry_count = last_entries;
 
     // 5. Procfs full sequential read latencies + self audits
@@ -433,7 +601,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
         g_sink += r.bytes_read;
     });
     if (!last_maps.empty()) {
-        report.maps_audit = audit_self_maps(last_maps, last_maps_bytes);
+        report.maps_audit = audit_maps_content(last_maps, last_maps_bytes);
     }
 
     std::string last_mountinfo;
@@ -455,13 +623,16 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
         g_sink += r.bytes_read;
     });
 
-    // 6. Userspace PLT/libc wrapper vs raw Linux syscall latency (detects userspace PLT/inline hooks)
-    report.libc_getpid_ns = bench_ns(clock_state.clk, cfg.syscall_warmup, cfg.syscall_iterations, [&]() {
-        g_sink += static_cast<uint64_t>(::getpid());
-    });
-    report.raw_sys_getpid_ns = bench_ns(clock_state.clk, cfg.syscall_warmup, cfg.syscall_iterations, [&]() {
-        g_sink += static_cast<uint64_t>(::syscall(SYS_getpid));
-    });
+    // 6. Interleaved userspace PLT/libc wrapper vs raw Linux syscall latency
+    //    (interleaving cancels CPU frequency ramp and thermal drift between A and B)
+    const uint32_t sys_batches = std::min<uint32_t>(cfg.syscall_iterations, 400u);
+    const uint32_t sys_warmup = std::max<uint32_t>(4u, std::min<uint32_t>(cfg.syscall_warmup, 20u));
+    bench_interleaved_batched_ns(
+        clock_state.clk, sys_warmup, sys_batches, 32u,
+        [&]() { g_sink += static_cast<uint64_t>(::getpid()); },
+        [&]() { g_sink += static_cast<uint64_t>(::syscall(SYS_getpid)); },
+        report.libc_getpid_ns,
+        report.raw_sys_getpid_ns);
     if (report.raw_sys_getpid_ns.median > 1e-9) {
         report.getpid_wrapper_ratio = report.libc_getpid_ns.median / report.raw_sys_getpid_ns.median;
     }
@@ -469,14 +640,18 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
     const char* access_target = cfg.sus_probe_paths.empty()
                                     ? existing_path.c_str()
                                     : cfg.sus_probe_paths[0].c_str();
-    report.libc_faccessat_ns = bench_ns(clock_state.clk, cfg.vfs_warmup, cfg.vfs_iterations, [&]() {
-        const int rc = ::faccessat(AT_FDCWD, access_target, F_OK, 0);
-        g_sink += static_cast<uint64_t>(rc == 0 ? 1 : errno);
-    });
-    report.raw_sys_faccessat_ns = bench_ns(clock_state.clk, cfg.vfs_warmup, cfg.vfs_iterations, [&]() {
-        const long rc = ::syscall(SYS_faccessat, AT_FDCWD, access_target, F_OK, 0);
-        g_sink += static_cast<uint64_t>(rc == 0 ? 1 : errno);
-    });
+    bench_interleaved_batched_ns(
+        clock_state.clk, vfs_warmup_batches, cfg.vfs_iterations, kVfsBatch,
+        [&]() {
+            const int rc = ::faccessat(AT_FDCWD, access_target, F_OK, 0);
+            g_sink += static_cast<uint64_t>(rc == 0 ? 1 : errno);
+        },
+        [&]() {
+            const long rc = ::syscall(SYS_faccessat, AT_FDCWD, access_target, F_OK, 0);
+            g_sink += static_cast<uint64_t>(rc == 0 ? 1 : errno);
+        },
+        report.libc_faccessat_ns,
+        report.raw_sys_faccessat_ns);
     if (report.raw_sys_faccessat_ns.median > 1e-9) {
         report.faccessat_wrapper_ratio =
             report.libc_faccessat_ns.median / report.raw_sys_faccessat_ns.median;
@@ -485,8 +660,8 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
     // 7. Self memory summary (smaps_rollup with 4.14 smaps fallback)
     report.self_memory = parse_self_memory();
 
-    // 8. Process CPU usage & scheduler context-switch delta (user vs kernel stime)
-    (void)::getrusage(RUSAGE_SELF, &ru_end);
+    // 8. Thread-scoped CPU usage & scheduler context-switch delta (isolates probe thread from UI/GC)
+    (void)::getrusage(kRusageWho, &ru_end);
     const uint64_t u0 = timeval_to_us(ru_start.ru_utime);
     const uint64_t u1 = timeval_to_us(ru_end.ru_utime);
     const uint64_t s0 = timeval_to_us(ru_start.ru_stime);
@@ -517,6 +692,7 @@ std::string probe_report_to_json(const ProbeReport& r) {
     os << "\"uid\":" << r.uid << ",";
     os << "\"pid\":" << r.pid << ",";
     os << "\"clock_source\":\"" << escape_json(r.clock_source) << "\",";
+    os << "\"scan_dir_used\":\"" << escape_json(r.scan_dir_used) << "\",";
     os << "\"scan_dir_entry_count\":" << r.scan_dir_entry_count << ",";
     os << "\"stat_existing_ns\":"; write_stats_json(os, r.stat_existing_ns); os << ",";
     os << "\"stat_sus_paths_ns\":"; write_stats_json(os, r.stat_sus_paths_ns); os << ",";

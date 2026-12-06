@@ -18,7 +18,7 @@ struct ProbeConfig {
     uint32_t syscall_warmup = 200;
     // Paths can be overridden by unit tests on Linux hosts.
     std::string existing_file = "/system/build.prop";
-    std::string scan_dir = "/system/bin";
+    std::string scan_dir = "/system/fonts";
     std::vector<std::string> sus_probe_paths = {
         "/system/xbin/su",
         "/sbin/.magisk",
@@ -67,6 +67,7 @@ struct ProbeReport {
     SampleStats stat_sus_paths_ns;
     SampleStats open_close_existing_ns;
     SampleStats getdents64_dir_ns;
+    std::string scan_dir_used;
     uint64_t scan_dir_entry_count = 0;
 
     // Procfs sequential read latencies (microseconds per full read)
@@ -103,6 +104,9 @@ std::string probe_report_to_json(const ProbeReport& report);
 
 // Counts currently open file descriptors in /proc/self/fd (used by tests to verify zero FD leaks).
 int count_open_fds();
+
+// Audits /proc/self/maps text with token-boundary hook marker matching.
+MapsAudit audit_maps_content(const std::string& content, size_t bytes_read);
 
 // Escape arbitrary string for JSON output.
 std::string escape_json(const std::string& s);

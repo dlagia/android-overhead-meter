@@ -1,8 +1,6 @@
 package io.github.dlagia.aom.nativebridge
 
-import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
+import android.app.ActivityManager
 import io.github.dlagia.aom.math.StatsEngine
 import io.github.dlagia.aom.model.SampleStats
 import org.json.JSONObject
@@ -16,6 +14,7 @@ data class NativeProbeResult(
     val statSusPathsNs: SampleStats,
     val openCloseExistingNs: SampleStats,
     val getdents64DirNs: SampleStats,
+    val scanDirUsed: String,
     val scanDirEntryCount: Long,
     val readProcMapsUs: SampleStats,
     val readProcMountinfoUs: SampleStats,
@@ -138,29 +137,28 @@ object NativeProbe {
         return StatsEngine.computeStats(samples)
     }
 
-    @Suppress("DEPRECATION")
-    fun benchmarkBinderPackageManagerUs(context: Context, iterations: Int = 40): SampleStats {
-        val pm = context.packageManager
-        val pkg = context.packageName
+    /**
+     * Measures uncached synchronous Binder IPC round-trip latency to system_server
+     * (ActivityManagerService.getMyMemoryState). Unlike PackageManager.getPackageInfo,
+     * this call is never served from Android 11+ PropertyInvalidatedCache and allocates
+     * zero objects inside the timed loop.
+     */
+    fun benchmarkBinderIpcUs(iterations: Int = 60): SampleStats {
+        val info = ActivityManager.RunningAppProcessInfo()
         var acc = 0L
 
-        fun queryOnce(): Long {
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
-            } else {
-                pm.getPackageInfo(pkg, 0)
-            }
-            return info.firstInstallTime
+        // Warmup Binder thread & JIT
+        repeat(10) {
+            ActivityManager.getMyMemoryState(info)
+            acc += info.importance.toLong()
         }
-
-        // Warmup
-        repeat(5) { acc += queryOnce() }
 
         val samples = ArrayList<Double>(iterations)
         repeat(iterations) {
             val t0 = System.nanoTime()
-            acc += queryOnce()
+            ActivityManager.getMyMemoryState(info)
             val t1 = System.nanoTime()
+            acc += info.importance.toLong()
             if (t1 >= t0) {
                 samples.add((t1 - t0).toDouble() / 1000.0)
             }
@@ -209,6 +207,7 @@ object NativeProbe {
             statSusPathsNs = parseStats(root.optJSONObject("stat_sus_paths_ns")),
             openCloseExistingNs = parseStats(root.optJSONObject("open_close_existing_ns")),
             getdents64DirNs = parseStats(root.optJSONObject("getdents64_dir_ns")),
+            scanDirUsed = root.optString("scan_dir_used", ""),
             scanDirEntryCount = root.optLong("scan_dir_entry_count", 0L),
             readProcMapsUs = parseStats(root.optJSONObject("read_proc_maps_us")),
             readProcMountinfoUs = parseStats(root.optJSONObject("read_proc_mountinfo_us")),

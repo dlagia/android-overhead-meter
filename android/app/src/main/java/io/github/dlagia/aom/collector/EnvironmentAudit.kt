@@ -20,7 +20,10 @@ data class RootAuditExtras(
     val moduleCount: Int = 0,
     val enabledModuleCount: Int = 0,
     val zygiskModuleCount: Int = 0,
-    val collectorInstalled: Boolean = false
+    val collectorInstalled: Boolean = false,
+    val loadAvg1m: Double? = null,
+    val cpuTempC: Double? = null,
+    val cpuGovernor: String? = null
 )
 
 object EnvironmentAudit {
@@ -177,6 +180,19 @@ object EnvironmentAudit {
             COL=0
             [ -f /data/adb/aom/boot_snapshot.json ] && COL=1
 
+            LOADAVG=${'$'}(cat /proc/loadavg 2>/dev/null | head -n 1 | tr -d '\r\n')
+            GOV=${'$'}(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null | head -n 1 | tr -d '\r\n')
+            TEMP=""
+            for z in /sys/class/thermal/thermal_zone*; do
+                t=${'$'}(cat "${'$'}z/type" 2>/dev/null)
+                case "${'$'}t" in
+                    *cpu*|*CPU*|*soc*|*tsens*|*mtktscpu*)
+                        TEMP=${'$'}(cat "${'$'}z/temp" 2>/dev/null | head -n 1 | tr -d '\r\n')
+                        [ -n "${'$'}TEMP" ] && break
+                        ;;
+                esac
+            done
+
             echo "RM=${'$'}RM"
             echo "SUS=${'$'}SUS_VER"
             echo "ZYG=${'$'}ZYGISK"
@@ -185,6 +201,9 @@ object EnvironmentAudit {
             echo "ME=${'$'}MOD_EN"
             echo "MZ=${'$'}MOD_ZYG"
             echo "COL=${'$'}COL"
+            echo "LOAD=${'$'}LOADAVG"
+            echo "GOV=${'$'}GOV"
+            echo "TEMP=${'$'}TEMP"
         """.trimIndent()
 
         val res = SafeSuExecutor.runSu(script, 5000L)
@@ -207,7 +226,10 @@ object EnvironmentAudit {
             moduleCount = kv["MT"]?.toIntOrNull() ?: 0,
             enabledModuleCount = kv["ME"]?.toIntOrNull() ?: 0,
             zygiskModuleCount = kv["MZ"]?.toIntOrNull() ?: 0,
-            collectorInstalled = kv["COL"] == "1"
+            collectorInstalled = kv["COL"] == "1",
+            loadAvg1m = kv["LOAD"]?.let { ProcParsers.parseLoadAvg1m(it) },
+            cpuTempC = kv["TEMP"]?.let { ProcParsers.parseThermalMilliC(it) },
+            cpuGovernor = kv["GOV"]?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -239,10 +261,10 @@ object EnvironmentAudit {
             enabledModuleCount = rootAudit.enabledModuleCount,
             zygiskModuleCount = rootAudit.zygiskModuleCount,
             collectorModuleInstalled = rootAudit.collectorInstalled,
-            cpuTempC = readCpuTempC(rootUsed),
-            loadAvg1m = readLoadAvg1m(),
+            cpuTempC = readCpuTempC(useRoot = false) ?: rootAudit.cpuTempC,
+            loadAvg1m = readLoadAvg1m() ?: rootAudit.loadAvg1m,
             batteryPct = readBatteryPct(context),
-            cpuGovernor = readCpuGovernor(rootUsed),
+            cpuGovernor = readCpuGovernor(useRoot = false) ?: rootAudit.cpuGovernor,
             hookMarkersInSelfMaps = hookMarkers
         )
     }

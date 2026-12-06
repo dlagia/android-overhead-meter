@@ -9,7 +9,15 @@ namespace aom {
 namespace {
 
 constexpr double kMadToGaussianSigma = 1.4826;
+constexpr double kIqrToGaussianSigma = 1.3489795;
+constexpr double kMinRelSigmaFloor = 0.005;
 constexpr double kEpsilon = 1e-9;
+
+double effective_sigma(const SampleStats& s) {
+    const double iqr_sigma = s.iqr / kIqrToGaussianSigma;
+    const double rel_floor = std::fabs(s.median) * kMinRelSigmaFloor;
+    return std::max({s.robust_sigma, iqr_sigma, rel_floor});
+}
 
 double quantile_sorted(const std::vector<double>& sorted, double p) {
     if (sorted.empty()) {
@@ -91,9 +99,11 @@ DeltaResult compute_delta(const SampleStats& baseline, const SampleStats& target
         res.delta_pct = 0.0;
     }
 
+    const double sigma_a = effective_sigma(baseline);
+    const double sigma_b = effective_sigma(target);
     const double noise = std::sqrt(
-        baseline.robust_sigma * baseline.robust_sigma +
-        target.robust_sigma * target.robust_sigma +
+        sigma_a * sigma_a +
+        sigma_b * sigma_b +
         kEpsilon
     );
     res.snr = std::fabs(res.delta_abs) / noise;

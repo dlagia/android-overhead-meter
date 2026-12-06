@@ -121,4 +121,40 @@ class StatsEngineTest {
         assertEquals(150.0, row.interactionDelta, 1e-6)
         assertTrue(row.classification.startsWith("SUPER-LINEAR"))
     }
+
+    @Test
+    fun quantizedTimerZeroMadDoesNotExplodeSnr() {
+        val baseStats = StatsEngine.computeStats(listOf(2077.0, 2154.0, 2154.0, 2154.0, 2231.0))
+        val tickStats = StatsEngine.computeStats(listOf(2154.0, 2231.0, 2231.0, 2231.0, 2308.0))
+        val realStats = StatsEngine.computeStats(listOf(2500.0, 2577.0, 2577.0, 2577.0, 2654.0))
+        assertEquals(0.0, baseStats.mad, 1e-9)
+
+        val base = BenchmarkSnapshot(
+            id = "qb", label = "QuantBase", timestampMs = 1000L, mode = RunMode.AUTO,
+            environment = dummyEnv(),
+            metrics = mapOf("vfs_stat_existing_ns" to MetricMeasurement("vfs_stat_existing_ns", baseStats.median, baseStats)),
+            openFdsBefore = 154, openFdsAfter = 161, warnings = emptyList()
+        )
+        val tick = base.copy(
+            id = "qt", label = "QuantTick",
+            metrics = mapOf("vfs_stat_existing_ns" to MetricMeasurement("vfs_stat_existing_ns", tickStats.median, tickStats)),
+            openFdsBefore = 157, openFdsAfter = 157
+        )
+        val real = base.copy(
+            id = "qr", label = "QuantReal",
+            metrics = mapOf("vfs_stat_existing_ns" to MetricMeasurement("vfs_stat_existing_ns", realStats.median, realStats)),
+            openFdsBefore = 157, openFdsAfter = 180
+        )
+
+        val tickReport = StatsEngine.compareSnapshots(base, tick)
+        val tickDelta = tickReport.deltas.first { it.spec.key == "vfs_stat_existing_ns" }
+        assertTrue(tickDelta.snr!! < 2.0)
+        assertTrue(tickDelta.significance != Significance.SIGNIFICANT)
+        assertTrue(tickReport.environmentWarnings.none { it.contains("file descriptor") })
+
+        val realReport = StatsEngine.compareSnapshots(base, real)
+        val realDelta = realReport.deltas.first { it.spec.key == "vfs_stat_existing_ns" }
+        assertEquals(Significance.SIGNIFICANT, realDelta.significance)
+        assertTrue(realReport.environmentWarnings.any { it.contains("file descriptor") })
+    }
 }

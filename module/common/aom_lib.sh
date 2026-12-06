@@ -2,9 +2,51 @@
 # shellcheck shell=sh
 # Shared POSIX-sh helper library for aom-collector (zero external dependencies).
 
+umask 022
+
 AOM_DIR="/data/adb/aom"
 AOM_STATE="$AOM_DIR/state.env"
 AOM_JSON="$AOM_DIR/boot_snapshot.json"
+
+aom_sanitize_num_or_null() {
+    case "$1" in
+        null) printf '%s' "null" ;;
+        *[!0-9]*|"") printf '%s' "null" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+aom_read_state() {
+    POST_FS_MS="null"
+    SERVICE_MS="null"
+    BOOT_COMPLETED_MS="null"
+    if [ ! -f "$AOM_STATE" ]; then
+        return
+    fi
+    while IFS='=' read -r k v; do
+        case "$k" in
+            POST_FS_MS) POST_FS_MS=$(aom_sanitize_num_or_null "$v") ;;
+            SERVICE_MS) SERVICE_MS=$(aom_sanitize_num_or_null "$v") ;;
+            BOOT_COMPLETED_MS) BOOT_COMPLETED_MS=$(aom_sanitize_num_or_null "$v") ;;
+        esac
+    done < "$AOM_STATE"
+}
+
+aom_write_state() {
+    mkdir -p "$AOM_DIR"
+    chmod 0755 "$AOM_DIR"
+    p_ms=$(aom_sanitize_num_or_null "$1")
+    s_ms=$(aom_sanitize_num_or_null "$2")
+    b_ms=$(aom_sanitize_num_or_null "$3")
+    tmp_state="$AOM_STATE.tmp.$$"
+    cat > "$tmp_state" <<EOF
+POST_FS_MS=$p_ms
+SERVICE_MS=$s_ms
+BOOT_COMPLETED_MS=$b_ms
+EOF
+    chmod 0644 "$tmp_state"
+    mv -f "$tmp_state" "$AOM_STATE"
+}
 
 aom_uptime_ms() {
     # /proc/uptime format: "<seconds>.<centiseconds> <idle>"
@@ -86,13 +128,7 @@ aom_write_snapshot_json() {
     mkdir -p "$AOM_DIR"
     chmod 0755 "$AOM_DIR"
 
-    POST_FS_MS="null"
-    SERVICE_MS="null"
-    BOOT_COMPLETED_MS="null"
-    if [ -f "$AOM_STATE" ]; then
-        # shellcheck disable=SC1090
-        . "$AOM_STATE"
-    fi
+    aom_read_state
 
     rm_name=$(aom_json_escape "$(aom_detect_root_manager)")
     sus_ver=$(aom_json_escape "$(aom_detect_susfs_version)")

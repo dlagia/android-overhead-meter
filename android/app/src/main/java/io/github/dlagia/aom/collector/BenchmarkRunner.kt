@@ -42,7 +42,12 @@ class BenchmarkRunner(private val context: Context) {
         // 1. Native C++17 VFS + Procfs + PLT/Syscall + Self-Process Audit (App UID)
         onProgress(0.20f, "Running Native C++17 Probe (VFS, SuSFS paths, procfs, PLT/syscall)...")
         currentCoroutineContext().ensureActive()
+        val nativeFdsBefore = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
         val nativeRes = NativeProbe.runNativeSuite()
+        val nativeFdsAfter = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
+        if (nativeFdsBefore >= 0 && nativeFdsAfter >= 0 && nativeFdsAfter > nativeFdsBefore + 1) {
+            warnings += "Native probe FD delta detected: before=$nativeFdsBefore, after=$nativeFdsAfter."
+        }
 
         metrics["vfs_stat_existing_ns"] = MetricMeasurement(
             key = "vfs_stat_existing_ns",
@@ -62,12 +67,16 @@ class BenchmarkRunner(private val context: Context) {
             stats = nativeRes.openCloseExistingNs,
             detail = "RAII UniqueFd, p95=${"%.0f".format(Locale.US, nativeRes.openCloseExistingNs.p95)} ns"
         )
+        val scanDirLabel = nativeRes.scanDirUsed.ifBlank { "none" }
         metrics["vfs_getdents64_ns"] = MetricMeasurement(
             key = "vfs_getdents64_ns",
             value = nativeRes.getdents64DirNs.median,
             stats = nativeRes.getdents64DirNs,
-            detail = "entries=${nativeRes.scanDirEntryCount}"
+            detail = "dir=$scanDirLabel, entries=${nativeRes.scanDirEntryCount}"
         )
+        if (nativeRes.scanDirEntryCount == 0L) {
+            warnings += "VFS getdents64 directory scan read 0 entries (dir=$scanDirLabel); directory permissions restricted."
+        }
         metrics["proc_maps_read_us"] = MetricMeasurement(
             key = "proc_maps_read_us",
             value = nativeRes.readProcMapsUs.median,
@@ -134,12 +143,12 @@ class BenchmarkRunner(private val context: Context) {
             detail = "p95=${"%.1f".format(Locale.US, reflectStats.p95)} ns"
         )
 
-        val binderStats = NativeProbe.benchmarkBinderPackageManagerUs(context)
+        val binderStats = NativeProbe.benchmarkBinderIpcUs()
         metrics["hook_binder_ipc_us"] = MetricMeasurement(
             key = "hook_binder_ipc_us",
             value = binderStats.median,
             stats = binderStats,
-            detail = "getPackageInfo(self), p95=${"%.1f".format(Locale.US, binderStats.p95)} us"
+            detail = "AMS getMyMemoryState (uncached), p95=${"%.1f".format(Locale.US, binderStats.p95)} us"
         )
 
         // 3. Environment & Root System/Kernel/Zygote/Boot Audit
@@ -170,8 +179,8 @@ class BenchmarkRunner(private val context: Context) {
         }
 
         val fdsAfter = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
-        if (fdsBefore >= 0 && fdsAfter >= 0 && fdsAfter > fdsBefore + 2) {
-            warnings += "Internal FD audit: before=$fdsBefore, after=$fdsAfter."
+        if (fdsBefore >= 0 && fdsAfter >= 0 && fdsAfter > fdsBefore + 8) {
+            warnings += "Process FD growth during run: before=$fdsBefore, after=$fdsAfter."
         }
 
         onProgress(1.0f, "Completed.")

@@ -10,18 +10,21 @@ Android latency distributions are right-skewed due to DVFS frequency scaling, AR
 
 After discarding the initial **warmup** iterations ($\ge 10\%$ to warm CPU caches, VFS dentry/inode caches, and ART JIT):
 
-1. **Quantiles (Hyndman-Fan Type 7 linear interpolation)**:
+1. **Batched Timing for Coarse ARM Timers**:
+   Many mobile SoCs run the ARM Generic Timer (`CNTVCT_EL0`) at 13–19.2 MHz (52–77 ns per tick). Sub-10 µs native probes (`stat()`, `openat()+close()`, `faccessat()`, `getpid()`) execute in batches ($K = 15\text{–}32$ calls per timed sample), dividing total elapsed time by $K$. This reduces timer quantization error by $15\text{–}32\times$, amortizes `clock_gettime()` overhead, and guarantees every `stat(sus_paths)` sample covers exact full rotations of all probe paths.
+
+2. **Quantiles (Hyndman-Fan Type 7 linear interpolation)**:
    $$Q(p) = x_{\lfloor h \rfloor} + (h - \lfloor h \rfloor)\bigl(x_{\lceil h \rceil} - x_{\lfloor h \rfloor}\bigr), \quad h = p \cdot (n - 1)$$
    - **Median**: $\tilde{x} = Q(0.50)$ (primary estimator)
    - **IQR**: $Q(0.75) - Q(0.25)$
    - **Tail latencies**: $P_{95} = Q(0.95)$, $P_{99} = Q(0.99)$
 
-2. **Median Absolute Deviation (MAD) & Robust Scale ($\sigma_{\text{MAD}}$)**:
+3. **Median Absolute Deviation (MAD) & Robust Scale ($\sigma_{\text{MAD}}$)**:
    $$\text{MAD} = \text{median}\bigl(|x_i - \tilde{x}|\bigr)$$
    $$\sigma_{\text{MAD}} = 1.4826 \times \text{MAD}$$
    The factor $1.4826 = 1/\Phi^{-1}(0.75)$ aligns $\sigma_{\text{MAD}}$ with the Gaussian standard deviation while retaining a 50% breakdown point against outliers.
 
-3. **Robust Coefficient of Variation**:
+4. **Robust Coefficient of Variation**:
    $$\text{CV}_{\text{robust}} = \frac{\sigma_{\text{MAD}}}{|\tilde{x}|} \times 100\%$$
    Lower $\text{CV}_{\text{robust}}$ confirms cleaner measurement stability.
 
@@ -36,7 +39,9 @@ After discarding the initial **warmup** iterations ($\ge 10\%$ to warm CPU cache
    $$\Delta_{\%} = \begin{cases} \dfrac{\tilde{x}_B - \tilde{x}_A}{|\tilde{x}_A|} \times 100\% & \text{if } |\tilde{x}_A| > 10^{-9} \\ \text{N/A} & \text{otherwise} \end{cases}$$
 
 3. **Noise-Floor Signal-to-Noise Ratio (SNR)**:
-   $$\text{SNR} = \frac{|\tilde{x}_B - \tilde{x}_A|}{\sqrt{\sigma_{\text{MAD},A}^2 + \sigma_{\text{MAD},B}^2 + \epsilon}}, \quad \epsilon = 10^{-9}$$
+   To prevent false infinite SNR when discrete/quantized samples produce $\text{MAD} = 0$, AOM uses the effective robust scale:
+   $$\sigma_{\text{eff}} = \max\!\left(1.4826 \times \text{MAD},\; \frac{\text{IQR}}{1.34898},\; 0.005 \times |\tilde{x}|\right)$$
+   $$\text{SNR} = \frac{|\tilde{x}_B - \tilde{x}_A|}{\sqrt{\sigma_{\text{eff},A}^2 + \sigma_{\text{eff},B}^2 + \epsilon}}, \quad \epsilon = 10^{-9}$$
 
    **Significance Classification**:
    - `SIGNIFICANT`: $\text{SNR} \ge 2.0$ **and** $|\Delta_{\%}| \ge 3.0\%$ (single-point metrics without sample distributions: $|\Delta_{\%}| \ge 5.0\%$).
@@ -64,11 +69,15 @@ With noise tolerance scale $R = \max(0.03|\tilde{x}_B|,\; 0.10|\sum \Delta_i|,\;
 
 ### Userspace PLT/GOT vs Kernel Syscall Separation
 $$\text{Wrapper Ratio} = \frac{\text{median}(\text{libc\_faccessat\_ns})}{\text{median}(\text{raw\_SYS\_faccessat\_ns})}$$
+Batches are **interleaved** in alternating `(A, B)` / `(B, A)` order to cancel CPU frequency ramp and thermal drift between userspace and raw syscall measurements.
 - If `raw_SYS_faccessat_ns` increases while ratio stays $\approx 1.0$: overhead originates in the **kernel** (SuSFS, OverlayFS, LSM/SELinux).
 - If ratio rises sharply above baseline ($> 1.3\times$): overhead originates in **userspace** PLT/GOT or inline hooks on Bionic libc symbols.
 
+### Uncached Binder IPC Measurement
+On Android 11+, `PackageManager.getPackageInfo()` is served from an in-process `PropertyInvalidatedCache`, bypassing the Binder driver after warmup. AOM measures `ActivityManager.getMyMemoryState()` with a pre-allocated `RunningAppProcessInfo` object (zero heap allocation inside the timed loop, zero permissions, guaranteed synchronous `/dev/binder` transaction to `system_server`).
+
 ### Kernel CPU Ratio & Scheduler Contention
-From `getrusage(RUSAGE_SELF)` bracketing the native probe:
+From `getrusage(RUSAGE_THREAD)` bracketing the deterministic native probe thread (isolating probe CPU time from Android UI/RenderThread/ART JIT threads):
 $$\text{Kernel CPU Ratio (\%)} = \frac{\Delta \text{ru\_stime}}{\Delta \text{ru\_utime} + \Delta \text{ru\_stime}} \times 100\%$$
 Involuntary preemptions $\Delta \text{ru\_nivcsw}$ detect background CPU contention during the run.
 
@@ -104,4 +113,4 @@ AOM flags an A/B comparison whenever confounding variables shift between runs:
 - CPU scaling governor mismatch (e.g., `schedutil` vs `powersave`)
 - CPU temperature gap $\ge 6.0^\circ\text{C}$ or run temperature $\ge 45^\circ\text{C}$
 - 1-minute `loadavg` difference $\ge 2.0$ or involuntary context switches $> 250$
-- Any change in open file descriptor count before vs after a probe run
+- Native probe FD leak (`native_fds_after != native_fds_before`) or significant process-wide FD growth (`> 8` FDs) during a run

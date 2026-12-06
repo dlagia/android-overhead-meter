@@ -199,7 +199,7 @@ object LogExporter {
         sb.appendLine("## Formulas")
         sb.appendLine("- `Delta = median(B) - median(A)`")
         sb.appendLine("- `Delta% = (Delta / |median(A)|) * 100%`")
-        sb.appendLine("- `SNR = |Delta| / sqrt((1.4826 * MAD_A)^2 + (1.4826 * MAD_B)^2 + eps)`")
+        sb.appendLine("- `SNR = |Delta| / sqrt(sigma_eff_A^2 + sigma_eff_B^2 + eps)`, where `sigma_eff = max(1.4826 * MAD, IQR / 1.3490, 0.005 * |median|)`")
         sb.appendLine("- `SIGNIFICANT`: `SNR >= 2.0` and `|Delta%| >= 3.0%`")
         return sb.toString()
     }
@@ -245,6 +245,8 @@ object LogExporter {
 
         if (includeRoot && SafeSuExecutor.isRootAvailable(2000L)) {
             val rootScript = """
+                echo "--- /proc/loadavg (root) ---"
+                cat /proc/loadavg 2>/dev/null || echo "unavailable"
                 echo "--- /data/adb/aom/boot_snapshot.json ---"
                 cat /data/adb/aom/boot_snapshot.json 2>/dev/null || echo "not installed"
                 echo "--- /proc/meminfo (top 35 lines) ---"

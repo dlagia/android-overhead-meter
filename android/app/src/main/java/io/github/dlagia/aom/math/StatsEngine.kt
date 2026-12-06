@@ -20,7 +20,15 @@ import kotlin.math.sqrt
 
 object StatsEngine {
     private const val MAD_TO_GAUSSIAN_SIGMA = 1.4826
+    private const val IQR_TO_GAUSSIAN_SIGMA = 1.3489795
+    private const val MIN_REL_SIGMA_FLOOR = 0.005
     private const val EPS = 1e-9
+
+    private fun effectiveSigma(s: SampleStats): Double {
+        val iqrSigma = s.iqr / IQR_TO_GAUSSIAN_SIGMA
+        val relFloor = abs(s.median) * MIN_REL_SIGMA_FLOOR
+        return maxOf(s.robustSigma, iqrSigma, relFloor)
+    }
 
     fun computeStats(samples: List<Double>): SampleStats {
         val clean = samples.filter { it.isFinite() }.sorted()
@@ -89,8 +97,8 @@ object StatsEngine {
             val snr: Double? = if (baseM.stats != null && targetM.stats != null &&
                 baseM.stats.count >= 5 && targetM.stats.count >= 5
             ) {
-                val sigmaA = baseM.stats.robustSigma
-                val sigmaB = targetM.stats.robustSigma
+                val sigmaA = effectiveSigma(baseM.stats)
+                val sigmaB = effectiveSigma(targetM.stats)
                 val noise = sqrt(sigmaA * sigmaA + sigmaB * sigmaB + EPS)
                 abs(deltaAbs) / noise
             } else {
@@ -354,8 +362,10 @@ object StatsEngine {
         if (lA != null && lB != null && abs(lA - lB) >= 2.0) {
             w += "Background CPU load (1m loadavg) differs significantly (${"%.2f".format(Locale.US, lA)} vs ${"%.2f".format(Locale.US, lB)})."
         }
-        if (a.openFdsBefore != a.openFdsAfter || b.openFdsBefore != b.openFdsAfter) {
-            w += "Internal audit alert: open file descriptor count changed during a run."
+        val fdLeakA = a.openFdsBefore >= 0 && a.openFdsAfter >= 0 && (a.openFdsAfter - a.openFdsBefore) > 8
+        val fdLeakB = b.openFdsBefore >= 0 && b.openFdsAfter >= 0 && (b.openFdsAfter - b.openFdsBefore) > 8
+        if (fdLeakA || fdLeakB) {
+            w += "Internal audit alert: open file descriptor count grew significantly during a run."
         }
         return w
     }

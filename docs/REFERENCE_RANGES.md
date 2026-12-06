@@ -12,7 +12,7 @@ The ranges below represent typical empirical operating bands on ARM64 Android 8�
 Typical absolute values on an idle ARM64 phone (for sanity-checking that measurements are clean, not for cross-device comparison):
 - `vfs_stat_existing_ns`: `800 – 3,500 ns`
 - `vfs_open_close_ns`: `1,500 – 6,000 ns`
-- `vfs_getdents64_ns` (`/system/bin`): `80,000 – 450,000 ns` (`80 – 450 us`)
+- `vfs_getdents64_ns` (`/system/fonts`): `60,000 – 350,000 ns` (`60 – 350 us`)
 - `proc_maps_read_us`: `300 – 2,500 us`
 - `proc_mountinfo_read_us`: `80 – 600 us`
 - `hook_jni_noop_ns`: `15 – 60 ns`
@@ -35,7 +35,7 @@ Typical absolute values on an idle ARM64 phone (for sanity-checking that measure
 | Metric | Normal (Active Rules) | Elevated | High (Investigate) | Typical Cause if High |
 |---|---|---|---|---|
 | `vfs_stat_sus_paths_ns` | `+3% to +25%` | `+25% to +40%` | `> +40%` | Too many `sus_path` entries or unpruned legacy paths checked on every `filename_lookup`. |
-| `vfs_getdents64_ns` | `+2% to +15%` | `+15% to +30%` | `> +30%` | Heavy `filldir64` filtering across large directories (`/system/bin`). |
+| `vfs_getdents64_ns` | `+2% to +15%` | `+15% to +30%` | `> +30%` | Heavy `filldir64` filtering across system directories (`/system/fonts` or `/system/etc`). |
 | `proc_mountinfo_read_us` | `-10% to +20%` | `+20% to +40%` | `> +40%` | Note: effective `try_umount` can make `mountinfo` **faster** (negative delta) by shrinking mount count. |
 | `proc_maps_read_us` | `0% to +15%` | `+15% to +35%` | `> +35%` | Heavy `sus_maps` rules combined with large VMA tables. |
 | `mem_kernel_slab_kb` | `+0.5 to +6 MB` (`< +8%`) | `+8% to +18%` | `> +18%` | Large kernel rule tables / mount namespace duplication. |
