@@ -239,22 +239,36 @@ class StatsEngineTest {
         assertTrue(qMtk.reasons.isEmpty())
         assertTrue(qMtk.notes.any { it.contains("D-state") })
 
-        // Busy 8-core Snapdragon: RunQ=6/8 with load/core >= 1.0 -> -35 (65/100 FAIR)
+        // SoC-agnostic parity: RunQ=6/8 gets identical -20 on both Snapdragon (low load1m) and MediaTek (high D-state load1m)
+        val snapBusy6 = base.copy(
+            environment = base.environment.copy(loadAvg1m = 2.5, runnableTasks = 6, cpuCores = 8)
+        )
+        val mtkBusy6 = base.copy(
+            environment = base.environment.copy(loadAvg1m = 27.7, runnableTasks = 6, cpuCores = 8)
+        )
+        assertEquals(80, StatsEngine.assessRunQuality(snapBusy6).score)
+        assertEquals(80, StatsEngine.assessRunQuality(mtkBusy6).score)
+
+        // Saturated 8-core CPU (RunQ=8/8, >= 100% cores) -> -35 (65/100 FAIR) regardless of load1m
         val busy8 = base.copy(
-            environment = base.environment.copy(loadAvg1m = 9.5, runnableTasks = 6, cpuCores = 8)
+            environment = base.environment.copy(loadAvg1m = 3.0, runnableTasks = 8, cpuCores = 8)
         )
         val qBusy8 = StatsEngine.assessRunQuality(busy8)
         assertEquals(65, qBusy8.score)
         assertEquals(RunQuality.FAIR, qBusy8.quality)
-        assertTrue(qBusy8.reasons.any { it.contains("RunQ=6/8") })
+        assertTrue(qBusy8.reasons.any { it.contains("RunQ=8/8") })
 
-        // 4-core SoC with RunQ=3/4 and low load1m -> -20 (80/100 CLEAN)
+        // 4-core SoC: RunQ=3/4 -> -20 even with D-state load1m, RunQ=4/4 -> -35
         val busy4 = base.copy(
-            environment = base.environment.copy(loadAvg1m = 2.0, runnableTasks = 3, cpuCores = 4)
+            environment = base.environment.copy(loadAvg1m = 20.0, runnableTasks = 3, cpuCores = 4)
         )
         val qBusy4 = StatsEngine.assessRunQuality(busy4)
         assertEquals(80, qBusy4.score)
         assertTrue(qBusy4.reasons.any { it.contains("RunQ=3/4") })
+        val sat4 = base.copy(
+            environment = base.environment.copy(loadAvg1m = 2.0, runnableTasks = 4, cpuCores = 4)
+        )
+        assertEquals(65, StatsEngine.assessRunQuality(sat4).score)
 
         // Powersave governor deducts -15 (85/100)
         val powersave = base.copy(

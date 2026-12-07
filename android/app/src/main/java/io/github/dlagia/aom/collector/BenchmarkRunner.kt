@@ -25,16 +25,33 @@ class BenchmarkRunner(private val context: Context) {
         val warnings = mutableListOf<String>()
         val metrics = LinkedHashMap<String, MetricMeasurement>()
 
-        onProgress(0.05f, "Checking root access and baseline file descriptors...")
+        onProgress(0.05f, "Checking root access, baseline sensors, and file descriptors...")
         currentCoroutineContext().ensureActive()
 
         val fdsBefore = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
-        val rootAvailable = if (mode == RunMode.NON_ROOT_ONLY) false else SafeSuExecutor.isRootAvailable()
+        // Capture thermal/RunQ/governor before probes so benchmark load does not contaminate baseline sensors.
+        val preUnprivTemp = EnvironmentAudit.readCpuTempC(useRoot = false)
+        val preUnprivLoad = EnvironmentAudit.sampleLoadAvg()
+        val preUnprivGov = EnvironmentAudit.readCpuGovernor(useRoot = false)
+        val preRootSensors = if (mode == RunMode.NON_ROOT_ONLY) {
+            null
+        } else {
+            EnvironmentAudit.readPreCheckSensorsViaRoot()
+        }
+        val trustedRootSensors = preRootSensors?.takeIf { it.rootGranted }
+        val rootAvailable = trustedRootSensors != null
         val useRoot = when (mode) {
             RunMode.NON_ROOT_ONLY -> false
             RunMode.AUTO -> rootAvailable
             RunMode.ROOT_FULL -> rootAvailable
         }
+        val baselineSensors = RootPreCheckSensors(
+            rootGranted = rootAvailable,
+            cpuTempC = preUnprivTemp ?: trustedRootSensors?.cpuTempC,
+            loadAvg1m = preUnprivLoad?.load1m ?: trustedRootSensors?.loadAvg1m,
+            runnableTasks = preUnprivLoad?.runnableTasks ?: trustedRootSensors?.runnableTasks,
+            cpuGovernor = preUnprivGov ?: trustedRootSensors?.cpuGovernor
+        )
         if (mode == RunMode.ROOT_FULL && !rootAvailable) {
             warnings += "Root Full mode selected, but su access is unavailable. Falling back to Non-Root."
         }
@@ -119,7 +136,7 @@ class BenchmarkRunner(private val context: Context) {
             value = nativeRes.rusageNivcsw.toDouble(),
             detail = "voluntary=${nativeRes.rusageNvcsw}, involuntary=${nativeRes.rusageNivcsw}"
         )
-        if (nativeRes.rusageNivcsw > 250L) {
+        if (nativeRes.rusageNivcsw >= 200L) {
             warnings += "High involuntary context switches (${nativeRes.rusageNivcsw}): background CPU contention detected."
         }
 
@@ -158,7 +175,8 @@ class BenchmarkRunner(private val context: Context) {
             context = context,
             rootAvailable = rootAvailable,
             rootUsed = useRoot,
-            hookMarkers = nativeRes.detectedHookMarkers
+            hookMarkers = nativeRes.detectedHookMarkers,
+            baselineSensors = baselineSensors
         )
 
         if (env.cpuTempC != null && env.cpuTempC >= 44.0) {
@@ -170,7 +188,7 @@ class BenchmarkRunner(private val context: Context) {
             if (env.runnableTasks >= elevatedRunQ) {
                 warnings += "Busy active CPU queue (RunQ=${env.runnableTasks}/$cores cores). Let the device idle before comparing."
             }
-        } else if (env.loadAvg1m != null && (env.loadAvg1m / cores.toDouble()) >= 0.5) {
+        } else if (env.loadAvg1m != null && (env.loadAvg1m / cores.toDouble()) >= 0.4375) {
             warnings += "Elevated 1m load average (${"%.2f".format(Locale.US, env.loadAvg1m)}). Let the device idle before comparing."
         }
 

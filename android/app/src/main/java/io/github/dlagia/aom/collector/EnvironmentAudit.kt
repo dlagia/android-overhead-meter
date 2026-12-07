@@ -55,6 +55,42 @@ object EnvironmentAudit {
         }.getOrNull()
     }
 
+    fun aggregateLoadAvgSamples(samples: List<LoadAvgParsed>): LoadAvgParsed? {
+        if (samples.isEmpty()) return null
+        val latest = samples.last()
+        val runnables = samples.mapNotNull { it.runnableTasks }.sorted()
+        val medianRunnable = if (runnables.isNotEmpty()) runnables[runnables.size / 2] else null
+        return LoadAvgParsed(
+            load1m = latest.load1m,
+            runnableTasks = medianRunnable,
+            totalTasks = latest.totalTasks
+        )
+    }
+
+    /**
+     * Takes a short burst of /proc/loadavg samples and returns the median runnable count
+     * to filter single-tick kernel wakeup spikes while keeping 0ms overhead if SELinux blocks reads.
+     */
+    fun sampleLoadAvg(samples: Int = 5, spacingMs: Long = 40L): LoadAvgParsed? {
+        val first = readLoadAvg() ?: return null
+        val target = samples.coerceAtLeast(1)
+        if (target == 1) return first
+        val collected = ArrayList<LoadAvgParsed>(target)
+        collected.add(first)
+        for (i in 1 until target) {
+            if (spacingMs > 0L) {
+                try {
+                    Thread.sleep(spacingMs)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+            readLoadAvg()?.let { collected.add(it) }
+        }
+        return aggregateLoadAvgSamples(collected)
+    }
+
     fun readLoadAvg1m(): Double? = readLoadAvg()?.load1m
 
     fun readCpuGovernor(useRoot: Boolean): String? {
@@ -121,7 +157,7 @@ object EnvironmentAudit {
 
     fun parseRootPreCheckOutput(stdout: String): RootPreCheckSensors {
         var uid: String? = null
-        var loadParsed: LoadAvgParsed? = null
+        val loadSamples = mutableListOf<LoadAvgParsed>()
         var cpuGovernor: String? = null
         var cpuTempC: Double? = null
 
@@ -132,13 +168,14 @@ object EnvironmentAudit {
             val value = line.substring(eq + 1).trim()
             when (key) {
                 "UID" -> uid = value
-                "LOAD" -> if (loadParsed == null) loadParsed = ProcParsers.parseLoadAvg(value)
+                "LOAD" -> ProcParsers.parseLoadAvg(value)?.let { loadSamples += it }
                 "GOV" -> if (cpuGovernor == null && value.isNotBlank()) cpuGovernor = value
                 "TEMP_CAND", "TEMP" -> if (cpuTempC == null) {
                     cpuTempC = ProcParsers.parseThermalMilliC(value)
                 }
             }
         }
+        val loadParsed = aggregateLoadAvgSamples(loadSamples)
 
         return RootPreCheckSensors(
             rootGranted = uid == "0",
@@ -151,9 +188,16 @@ object EnvironmentAudit {
 
     fun readPreCheckSensorsViaRoot(): RootPreCheckSensors {
         val script = """
+            for i in 1 2 3 4 5; do
+                if IFS= read -r l < /proc/loadavg 2>/dev/null; then
+                    echo "LOAD=${'$'}l"
+                fi
+                [ "${'$'}i" -lt 5 ] && sleep 0.04 2>/dev/null
+            done
             echo "UID=${'$'}(id -u 2>/dev/null)"
-            echo "LOAD=${'$'}(cat /proc/loadavg 2>/dev/null | head -n 1 | tr -d '\r\n')"
-            echo "GOV=${'$'}(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null | head -n 1 | tr -d '\r\n')"
+            if IFS= read -r g < /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; then
+                echo "GOV=${'$'}g"
+            fi
             for z in /sys/class/thermal/thermal_zone*; do
                 [ -d "${'$'}z" ] || continue
                 t=${'$'}(cat "${'$'}z/type" 2>/dev/null)
@@ -262,7 +306,7 @@ object EnvironmentAudit {
 
     fun runLivePreCheck(context: Context, useRoot: Boolean = false): LivePreCheck {
         var temp = readCpuTempC(useRoot = false)
-        var loadParsed = readLoadAvg()
+        var loadParsed = sampleLoadAvg()
         val cores = readCpuCores()
         val battery = readBatteryPct(context)
         var gov = readCpuGovernor(useRoot = false)
@@ -335,6 +379,16 @@ object EnvironmentAudit {
 
     fun collectRootAudit(): RootAuditExtras {
         val script = """
+            for i in 1 2 3 4 5; do
+                if IFS= read -r l < /proc/loadavg 2>/dev/null; then
+                    echo "LOAD=${'$'}l"
+                fi
+                [ "${'$'}i" -lt 5 ] && sleep 0.04 2>/dev/null
+            done
+            if IFS= read -r GOV < /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null; then
+                echo "GOV=${'$'}GOV"
+            fi
+
             RM="Unknown"
             if [ -x /data/adb/ksud ] || [ -d /data/adb/ksu ]; then
                 RM="KernelSU"
@@ -425,9 +479,6 @@ object EnvironmentAudit {
             COL=0
             [ -f /data/adb/aom/boot_snapshot.json ] && COL=1
 
-            LOADAVG=${'$'}(cat /proc/loadavg 2>/dev/null | head -n 1 | tr -d '\r\n')
-            GOV=${'$'}(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null | head -n 1 | tr -d '\r\n')
-
             echo "RM=${'$'}RM"
             echo "SUS=${'$'}SUS_VER"
             echo "ZYG=${'$'}ZYGISK"
@@ -438,8 +489,6 @@ object EnvironmentAudit {
             echo "ME=${'$'}MOD_EN"
             echo "MZ=${'$'}MOD_ZYG"
             echo "COL=${'$'}COL"
-            echo "LOAD=${'$'}LOADAVG"
-            echo "GOV=${'$'}GOV"
             grep ' overlay ' /proc/mounts 2>/dev/null | head -n 80 | while IFS= read -r ovl; do
                 echo "OV_LINE=${'$'}ovl"
             done
@@ -460,6 +509,7 @@ object EnvironmentAudit {
 
         val kv = HashMap<String, String>()
         val overlayLines = StringBuilder()
+        val loadSamples = mutableListOf<LoadAvgParsed>()
         var parsedTempC: Double? = null
         for (line in res.stdout.lineSequence()) {
             val eq = line.indexOf('=')
@@ -471,6 +521,7 @@ object EnvironmentAudit {
                         parsedTempC = ProcParsers.parseThermalMilliC(value)
                     }
                     "OV_LINE" -> overlayLines.appendLine(value)
+                    "LOAD" -> ProcParsers.parseLoadAvg(value)?.let { loadSamples += it }
                     else -> kv[key] = value
                 }
             }
@@ -485,7 +536,7 @@ object EnvironmentAudit {
             moduleOverlayCount = ovBreakdown.moduleOverlayCount,
             stockRomOverlayCount = ovBreakdown.stockRomOverlayCount
         )
-        val parsedLoad = kv["LOAD"]?.let { ProcParsers.parseLoadAvg(it) }
+        val parsedLoad = aggregateLoadAvgSamples(loadSamples)
         return RootAuditExtras(
             rootManager = rmName,
             susfsStatus = if (susVer == "none") "Not detected" else "Active / Detected",
@@ -508,12 +559,15 @@ object EnvironmentAudit {
         context: Context,
         rootAvailable: Boolean,
         rootUsed: Boolean,
-        hookMarkers: List<String>
+        hookMarkers: List<String>,
+        baselineSensors: RootPreCheckSensors? = null
     ): EnvironmentInfo {
         val rootAudit = if (rootUsed) collectRootAudit() else RootAuditExtras()
-        val unprivLoad = readLoadAvg()
-        val load1m = unprivLoad?.load1m ?: rootAudit.loadAvg1m
-        val runnable = unprivLoad?.runnableTasks ?: rootAudit.runnableTasks
+        val unprivLoad = if (baselineSensors?.loadAvg1m == null) sampleLoadAvg() else null
+        val load1m = baselineSensors?.loadAvg1m ?: unprivLoad?.load1m ?: rootAudit.loadAvg1m
+        val runnable = baselineSensors?.runnableTasks ?: unprivLoad?.runnableTasks ?: rootAudit.runnableTasks
+        val tempC = baselineSensors?.cpuTempC ?: readCpuTempC(useRoot = false) ?: rootAudit.cpuTempC
+        val governor = baselineSensors?.cpuGovernor ?: readCpuGovernor(useRoot = false) ?: rootAudit.cpuGovernor
         return EnvironmentInfo(
             deviceModel = Build.MODEL ?: "unknown",
             manufacturer = Build.MANUFACTURER ?: "unknown",
@@ -536,12 +590,12 @@ object EnvironmentAudit {
             enabledModuleCount = rootAudit.enabledModuleCount,
             zygiskModuleCount = rootAudit.zygiskModuleCount,
             collectorModuleInstalled = rootAudit.collectorInstalled,
-            cpuTempC = readCpuTempC(useRoot = false) ?: rootAudit.cpuTempC,
+            cpuTempC = tempC,
             loadAvg1m = load1m,
             runnableTasks = runnable,
             cpuCores = readCpuCores(),
             batteryPct = readBatteryPct(context),
-            cpuGovernor = readCpuGovernor(useRoot = false) ?: rootAudit.cpuGovernor,
+            cpuGovernor = governor,
             hookMarkersInSelfMaps = hookMarkers
         )
     }

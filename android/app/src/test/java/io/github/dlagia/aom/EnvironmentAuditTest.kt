@@ -202,4 +202,25 @@ class EnvironmentAuditTest {
         )
         assertEquals(PreCheckStatus.READY, decaIdle.status)
     }
+
+    @Test
+    fun parseRootPreCheckOutputComputesMedianRunQAcrossMultipleSamples() {
+        val output = """
+            LOAD=27.55 22.28 11.26 2/3653 9137
+            LOAD=27.55 22.28 11.26 8/3654 9139
+            LOAD=27.55 22.28 11.26 2/3653 9147
+            LOAD=27.55 22.28 11.26 1/3653 9148
+            LOAD=27.58 22.29 11.27 8/3653 9149
+            UID=0
+            GOV=schedutil
+            TEMP_CAND=40829
+        """.trimIndent()
+
+        val parsed = EnvironmentAudit.parseRootPreCheckOutput(output)
+        assertTrue(parsed.rootGranted)
+        assertEquals(2, parsed.runnableTasks)
+        assertEquals(27.58, parsed.loadAvg1m!!, 1e-6)
+        assertEquals("schedutil", parsed.cpuGovernor)
+        assertEquals(40.829, parsed.cpuTempC!!, 1e-6)
+    }
 }

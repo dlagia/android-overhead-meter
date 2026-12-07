@@ -675,8 +675,8 @@ object MetricCatalog {
         QualityRuleItem(
             criterion = "Active CPU Queue (RunQ)",
             target = "runnable < max(3, ceil(cores / 2))",
-            penalty = ">= 50% cores: -20 | > cores or (>= 75% cores & load/core >= 1.0): -35",
-            scope = "Core-normalized across 4–10+ core SoCs; excludes vendor D-state loadavg inflation (MediaTek/Exynos/Unisoc)."
+            penalty = ">= 50% cores: -20 | >= 100% cores: -35",
+            scope = "Median of 5 zero-fork /proc/loadavg RunQ samples normalized across 4–10+ core SoCs; excludes vendor D-state loadavg inflation (MediaTek/Exynos/Unisoc)."
         ),
         QualityRuleItem(
             criterion = "CPU Preemption (involuntary csw)",

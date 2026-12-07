@@ -118,10 +118,10 @@ Each benchmark snapshot starts at **100 points** (clamped to `[0, 100]`) and ded
 
 - **Core-Normalized Active CPU Runqueue (`RunQ`) vs Linux `D-state` Load**:
   Linux `/proc/loadavg` (`load1m load5m load15m runnable/total last_pid`) counts both actively runnable (`R`) tasks and uninterruptible sleep (`D-state`) kernel threads in `load1m`. Vendor kernels (notably MediaTek, Exynos, and Unisoc) frequently hold 15–30 vendor threads permanently in `D-state`, producing idle `load1m = 20–30` even when CPU utilization is near zero.
-  Let $C = \text{online CPU cores}$ (defaulting to $8$ only for legacy JSON snapshots missing `cpuCores`):
-  $$R_{\text{elev}} = \max\!\left(3,\; \lceil 0.50 \cdot C \rceil\right), \qquad R_{\text{high}} = \max\!\left(3,\; \lceil 0.75 \cdot C \rceil\right), \qquad R_{\text{heavy}} = C + 1$$
-  - `runnable >= R_heavy` or (`runnable >= R_high` and `load1m / C >= 1.0`): **`-35`**
-  - `runnable >= R_elev`: **`-20`**
+  Let $C = \text{online CPU cores}$ (defaulting to $8$ only for legacy JSON snapshots missing `cpuCores`), and let `runnable` be the median of 5 zero-fork `/proc/loadavg` samples captured before running probes:
+  $$R_{\text{elev}} = \max\!\left(3,\; \lceil 0.50 \cdot C \rceil\right), \qquad R_{\text{heavy}} = \max\!\left(R_{\text{elev}} + 1,\; C\right)$$
+  - `runnable >= R_heavy` ($\ge 100\%$ core saturation): **`-35`**
+  - `runnable >= R_elev` ($\ge 50\%$ cores): **`-20`**
   - `runnable < R_elev` with `load1m / C >= 1.0`: **`0` penalty** (annotated as vendor `D-state` kernel-thread load inflation)
   - Legacy JSON snapshots without `runnable`: fallback to `load1m / C >= 1.0` (`-35`) or `>= 0.4375` (`-20`).
 

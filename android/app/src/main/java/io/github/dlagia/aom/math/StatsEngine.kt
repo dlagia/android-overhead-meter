@@ -43,12 +43,10 @@ object StatsEngine {
         return maxOf(3, ceil(cores * 0.5).toInt())
     }
 
-    fun highPressureRunnableThreshold(cpuCores: Int): Int {
+    fun heavyRunnableThreshold(cpuCores: Int): Int {
         val cores = normalizeCpuCores(cpuCores)
-        return maxOf(3, ceil(cores * 0.75).toInt())
+        return maxOf(elevatedRunnableThreshold(cores) + 1, cores)
     }
-
-    fun heavyRunnableThreshold(cpuCores: Int): Int = normalizeCpuCores(cpuCores) + 1
 
     fun isVendorDStateLoad(loadAvg1m: Double?, runnableTasks: Int?, cpuCores: Int): Boolean {
         if (loadAvg1m == null || runnableTasks == null) return false
@@ -81,12 +79,10 @@ object StatsEngine {
         val load = env.loadAvg1m
         val runnable = env.runnableTasks
         val elevatedRunQ = elevatedRunnableThreshold(cores)
-        val highPressureRunQ = highPressureRunnableThreshold(cores)
         val heavyRunQ = heavyRunnableThreshold(cores)
         if (runnable != null) {
-            val loadPerCore = if (load != null) load / cores.toDouble() else 0.0
             when {
-                runnable >= heavyRunQ || (runnable >= highPressureRunQ && loadPerCore >= 1.0) -> {
+                runnable >= heavyRunQ -> {
                     score -= 35
                     val loadSuffix = load?.let { ", 1m load=${"%.2f".format(Locale.US, it)}" } ?: ""
                     reasons += "Heavy active CPU queue (RunQ=$runnable/$cores cores$loadSuffix) — wait until RunQ < $elevatedRunQ (-35)."

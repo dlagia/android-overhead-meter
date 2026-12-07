@@ -33,7 +33,7 @@ Measures and isolates real-world latency, memory, VFS, procfs, boot, and CPU ove
 +-----------------------------------+------------------------------------+
                                     | reads optional boot snapshot
 +-----------------------------------v------------------------------------+
-|  2. Root Module Collector (`aom-collector-v1.4.1.zip`) — OPTIONAL      |
+|  2. Root Module Collector (`aom-collector-v1.4.2.zip`) — OPTIONAL      |
 |     - Zero daemon, zero Zygisk, zero system/ mount (0 KB idle RAM)     |
 |     - Records monotonic `post-fs-data`, `service`, `boot_completed`,   |
 |       `mount_mode`, and stack metadata to `/data/adb/aom/boot_snapshot.json`|
@@ -80,7 +80,7 @@ Every capture starts at **100 points** (clamped `0–100`) and applies determini
 | Criterion | Target (0 penalty) | Deduction | Why It Applies to All Kernels & SoCs |
 |---|---|---|---|
 | **CPU Thermal State** | `< 44.0°C` | `44.0–49.9°C`: **`-20`** \| `>= 50.0°C`: **`-35`** | Standard mobile ARM silicon/skin thermal throttling threshold across CPU/TSENS/cluster/BIG-MID-LITTLE zones. |
-| **Active CPU Queue (`RunQ`)** | `runnable < max(3, ceil(cores / 2))` | `>= 50%` cores: **`-20`** \| `> cores` (or `>= 75%` cores & `load/core >= 1.0`): **`-35`** | Uses `/proc/loadavg` `R/T` runnable threads normalized by `cpuCores`, excluding vendor `D-state` inflation on MediaTek/Exynos/Unisoc. *(Legacy JSON fallback without `RunQ`: `load1m / cores >= 0.4375` `-20`, `>= 1.0` `-35`.)* |
+| **Active CPU Queue (`RunQ`)** | `runnable < max(3, ceil(cores / 2))` | `>= 50%` cores: **`-20`** \| `>= 100%` cores: **`-35`** | Uses median of 5 zero-fork `/proc/loadavg` `R/T` runnable-thread samples normalized by `cpuCores` (captured pre-probe), excluding vendor `D-state` inflation on MediaTek/Exynos/Unisoc. *(Legacy JSON fallback without `RunQ`: `load1m / cores >= 0.4375` `-20`, `>= 1.0` `-35`.)* |
 | **CPU Preemption (`involuntary csw`)** | `< 100` | `100–199`: **`-15`** \| `>= 200`: **`-30`** | Direct `getrusage(RUSAGE_THREAD).ru_nivcsw` count during the probe — 100% SoC-, kernel-, and root-independent. |
 | **Core Timing Jitter (`max CV%`)** | `< 12.0%` | `12.0–24.9%`: **`-12`** \| `>= 25.0%`: **`-25`** | Worst robust CV (`1.4826 × MAD / median`) across the 6 core VFS/procfs probes; directly catches DVFS/GC/background disturbance. |
 | **CPU Scaling Governor** | Normal (`schedutil`, `walt`, etc.) | `powersave`: **`-15`** | Flags frequency-capped `powersave` mode that inflates latency independently of root modules. |
@@ -120,7 +120,7 @@ Every capture starts at **100 points** (clamped `0–100`) and applies determini
 ### Prebuilt Releases
 Download verified APKs, the optional Root Module ZIP, and SHA-256 checksums from [GitHub Releases](https://github.com/dlagia/android-overhead-meter/releases):
 - `AndroidOverheadMeter-release.apk` (`arm64-v8a` + `armeabi-v7a`, Android 8.0+)
-- `aom-collector-v1.4.1.zip` (+ `.sha256`, optional Magisk/KernelSU/APatch module)
+- `aom-collector-v1.4.2.zip` (+ `.sha256`, optional Magisk/KernelSU/APatch module)
 
 ### Build & Verify Locally
 ```bash
