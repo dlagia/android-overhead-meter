@@ -1,6 +1,7 @@
 package io.github.dlagia.aom.ui
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -129,6 +130,7 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
     }
 
     fun requestSaveToStorage(format: ExportFormat) {
+        if (state.isExporting) return
         pendingFormat = format
         runCatching {
             saveDocumentLauncher.launch(format)
@@ -143,6 +145,7 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri("", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, "Share Overhead Report"))
@@ -412,16 +415,16 @@ private fun MeasureTab(
                             style = MaterialTheme.typography.bodySmall
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.FULL_ZIP) }) {
+                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.FULL_ZIP) }, enabled = !state.isExporting) {
                                 Text("Full Bundle (.zip)")
                             }
-                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.DIAGNOSTIC_LOG) }) {
+                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.DIAGNOSTIC_LOG) }, enabled = !state.isExporting) {
                                 Text("Diagnostic (.log)")
                             }
-                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.CSV_METRICS) }) {
+                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.CSV_METRICS) }, enabled = !state.isExporting) {
                                 Text("Table (.csv)")
                             }
-                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.JSON_ALL) }) {
+                            OutlinedButton(onClick = { onSaveToStorage(ExportFormat.JSON_ALL) }, enabled = !state.isExporting) {
                                 Text("Raw (.json)")
                             }
                         }
@@ -791,7 +794,7 @@ private fun CompareTab(
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = { onSaveToStorage(ExportFormat.COMPARE_MD) }) {
+                                OutlinedButton(onClick = { onSaveToStorage(ExportFormat.COMPARE_MD) }, enabled = !state.isExporting) {
                                     Text("Save MD")
                                 }
                                 OutlinedButton(onClick = onShareMd) {
@@ -961,7 +964,7 @@ private fun MultiModuleTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                 ) {
-                    OutlinedButton(onClick = { onSaveToStorage(ExportFormat.MULTI_MD) }) {
+                    OutlinedButton(onClick = { onSaveToStorage(ExportFormat.MULTI_MD) }, enabled = !state.isExporting) {
                         Text("Save MD to Storage")
                     }
                     OutlinedButton(onClick = onShareMd) {

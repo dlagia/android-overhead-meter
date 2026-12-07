@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
@@ -339,11 +340,13 @@ class BenchmarkRunner(private val context: Context) {
                     0.85f + (idx * 0.04f),
                     "Cold-Start run ${idx + 1}/3: launching $pkg (will return here automatically)..."
                 )
-                SafeSuExecutor.runSu("am force-stop '$pkg'", 4000L)
+                runInterruptible { SafeSuExecutor.runSu("am force-stop '$pkg'", 4000L) }
+                currentCoroutineContext().ensureActive()
                 delay(600L)
                 currentCoroutineContext().ensureActive()
                 launchedTarget = true
-                val startRes = SafeSuExecutor.runSu("am start -W -n '$component'", 10000L)
+                val startRes = runInterruptible { SafeSuExecutor.runSu("am start -W -n '$component'", 10000L) }
+                currentCoroutineContext().ensureActive()
                 if (startRes.ok) {
                     val ms = ProcParsers.parseAmStartTotalTimeMs(startRes.stdout)
                     if (ms != null) times += ms

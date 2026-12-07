@@ -63,8 +63,9 @@ class SnapshotStore(context: Context) {
 
     private fun writeAtomicExport(prefix: String, ext: String, content: String): File {
         val ts = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date())
+        val nonce = System.nanoTime() and 0xFFFFL
         val target = File(exportsDir, "$prefix-$ts.$ext")
-        val tmp = File(exportsDir, "$prefix-$ts.$ext.tmp")
+        val tmp = File(exportsDir, "$prefix-$ts-$nonce.$ext.tmp")
         try {
             tmp.writeText(content)
             if (!tmp.renameTo(target)) {
@@ -84,7 +85,7 @@ class SnapshotStore(context: Context) {
     }
 
     private fun pruneOldExports(keepLatest: Int) {
-        val files = exportsDir.listFiles { f -> f.isFile } ?: return
+        val files = exportsDir.listFiles { f -> f.isFile && !f.name.endsWith(".tmp") } ?: return
         if (files.size <= keepLatest) return
         files.sortedByDescending { it.lastModified() }
             .drop(keepLatest)
