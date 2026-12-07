@@ -175,5 +175,6 @@ class LogExporterTest {
         assertTrue(log.contains("Run Quality :"))
         assertTrue(log.contains("MountMode="))
         assertTrue(log.contains("=== UNIT & INTERPRETATION GUIDE ==="))
+        assertTrue(log.contains("=== RUN QUALITY SCORE STANDARD (0-100, ALL KERNELS & SOCS) ==="))
     }
 }

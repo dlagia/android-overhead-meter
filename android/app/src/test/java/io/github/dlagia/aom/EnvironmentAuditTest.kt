@@ -25,6 +25,7 @@ class EnvironmentAuditTest {
         val parsed = EnvironmentAudit.parseRootPreCheckOutput(output)
         assertTrue(parsed.rootGranted)
         assertEquals(1.42, parsed.loadAvg1m!!, 1e-6)
+        assertEquals(1, parsed.runnableTasks)
         assertEquals("schedutil", parsed.cpuGovernor)
         assertEquals(37.8, parsed.cpuTempC!!, 1e-6)
     }
@@ -152,5 +153,53 @@ class EnvironmentAuditTest {
             "Magisk Magic Mount (0 mod overlay, 19 ROM stock)",
             EnvironmentAudit.classifyMountMode(null, "Magisk", false, 0, 19)
         )
+    }
+
+    @Test
+    fun evaluatePreCheckHandlesVendorDStateLoadAndCoreNormalizedRunQueue() {
+        // MediaTek / Exynos / Unisoc idle device: high D-state loadavg, but only 1/8 core runnable
+        val mtkIdle = EnvironmentAudit.evaluatePreCheck(
+            rootHint = true,
+            rootRequested = true,
+            rootUsed = true,
+            cpuTempC = 39.5,
+            loadAvg1m = 27.42,
+            batteryPct = 80,
+            cpuGovernor = "schedutil",
+            runnableTasks = 1,
+            cpuCores = 8
+        )
+        assertEquals(PreCheckStatus.READY, mtkIdle.status)
+        assertTrue(mtkIdle.readyForBenchmark)
+        assertTrue(mtkIdle.advice.contains("D-state"))
+
+        // 4-core SoC with 3/4 runnable threads -> CAUTION
+        val quadBusy = EnvironmentAudit.evaluatePreCheck(
+            rootHint = true,
+            rootRequested = true,
+            rootUsed = true,
+            cpuTempC = 36.0,
+            loadAvg1m = 3.2,
+            batteryPct = 75,
+            cpuGovernor = "schedutil",
+            runnableTasks = 3,
+            cpuCores = 4
+        )
+        assertEquals(PreCheckStatus.CAUTION, quadBusy.status)
+        assertTrue(quadBusy.advice.contains("RunQ 3/4"))
+
+        // 10-core SoC with 4/10 runnable threads (< ceil(10*0.5)=5) -> READY
+        val decaIdle = EnvironmentAudit.evaluatePreCheck(
+            rootHint = true,
+            rootRequested = true,
+            rootUsed = true,
+            cpuTempC = 36.0,
+            loadAvg1m = 2.1,
+            batteryPct = 75,
+            cpuGovernor = "schedutil",
+            runnableTasks = 4,
+            cpuCores = 10
+        )
+        assertEquals(PreCheckStatus.READY, decaIdle.status)
     }
 }

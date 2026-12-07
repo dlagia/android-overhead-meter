@@ -287,11 +287,14 @@ private fun MeasureTab(
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
                                 )
+                                val runQStr = pre.runnableTasks?.let {
+                                    "RunQ: $it/${StatsEngine.normalizeCpuCores(pre.cpuCores)} | "
+                                } ?: ""
                                 Text(
                                     if (state.isCheckingPreCheck) {
                                         "Reading stability sensors..."
                                     } else {
-                                        "Root: $rootLabel | Temp: ${pre.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | Load1m: ${pre.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | Gov: ${pre.cpuGovernor ?: "N/A"} | Bat: ${pre.batteryPct?.let { "$it%" } ?: "N/A"}"
+                                        "Root: $rootLabel | Temp: ${pre.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | ${runQStr}Load1m: ${pre.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | Gov: ${pre.cpuGovernor ?: "N/A"} | Bat: ${pre.batteryPct?.let { "$it%" } ?: "N/A"}"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace
@@ -496,6 +499,7 @@ private fun MeasureTab(
 @Composable
 private fun RunQualityCard(snap: BenchmarkSnapshot) {
     val assessment = StatsEngine.assessRunQuality(snap)
+    var showStandard by rememberSaveable(snap.id) { mutableStateOf(false) }
     val container = when (assessment.quality) {
         RunQuality.CLEAN -> MaterialTheme.colorScheme.secondaryContainer
         RunQuality.FAIR -> MaterialTheme.colorScheme.tertiaryContainer
@@ -503,7 +507,9 @@ private fun RunQualityCard(snap: BenchmarkSnapshot) {
     }
     Card(
         colors = CardDefaults.cardColors(containerColor = container),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { showStandard = !showStandard }
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(
@@ -522,10 +528,43 @@ private fun RunQualityCard(snap: BenchmarkSnapshot) {
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold
                 )
+                Icon(
+                    imageVector = if (showStandard) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = null
+                )
             }
             Text(assessment.summary, style = MaterialTheme.typography.bodySmall)
             assessment.reasons.forEach { reason ->
                 Text("• $reason", style = MaterialTheme.typography.labelSmall)
+            }
+            assessment.notes.forEach { note ->
+                Text("Info: $note", style = MaterialTheme.typography.labelSmall)
+            }
+            Text(
+                "Tap to ${if (showStandard) "hide" else "view"} universal scoring standard (all kernels & SoCs).",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (showStandard) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    "Universal Score Rubric (Starts at 100, Clamped 0–100)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                MetricCatalog.qualityGradeGuide.forEach { (band, desc) ->
+                    Text("$band — $desc", style = MaterialTheme.typography.labelSmall)
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 3.dp))
+                MetricCatalog.qualityRuleGuide.forEach { rule ->
+                    Text(
+                        "${rule.criterion}: Target ${rule.target} | ${rule.penalty}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(rule.scope, style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }
@@ -650,8 +689,11 @@ private fun SnapshotEnvironmentCard(snap: BenchmarkSnapshot, onExportJson: () ->
             Text("SuSFS: ${e.susfsStatus} (${e.susfsVersion}) | Mount: ${e.mountMode}", style = MaterialTheme.typography.bodySmall)
             Text("Zygisk: ${e.zygiskEngine} | LSPosed: ${e.lsposedStatus}", style = MaterialTheme.typography.bodySmall)
             Text("Modules: ${e.enabledModuleCount}/${e.moduleCount} active (Zygisk: ${e.zygiskModuleCount}) | Collector: ${if (e.collectorModuleInstalled) "Installed" else "Not installed"}", style = MaterialTheme.typography.bodySmall)
+            val runQPart = e.runnableTasks?.let {
+                "RunQ=$it/${StatsEngine.normalizeCpuCores(e.cpuCores)} | "
+            } ?: ""
             Text(
-                "Stability: Temp=${e.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | Load1m=${e.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | Gov=${e.cpuGovernor ?: "N/A"} | FD=${snap.openFdsBefore}->${snap.openFdsAfter}",
+                "Stability: Temp=${e.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | ${runQPart}Load1m=${e.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | Gov=${e.cpuGovernor ?: "N/A"} | FD=${snap.openFdsBefore}->${snap.openFdsAfter}",
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace
             )
@@ -964,6 +1006,45 @@ private fun ReferenceTab(onOpenUrl: (String) -> Unit) {
                             fontFamily = FontFamily.Monospace
                         )
                         Text(u.meaning, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        "Run Quality Score Standard (0–100, All Kernels & SoCs)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Every capture starts at 100 points and deducts only for universal, hardware-normalized instability signals across all ARM SoCs (Snapdragon, MediaTek, Exynos, Tensor, Kirin, Unisoc) and kernels (Linux 4.14–6.x). Core-normalized RunQ (runnable / cpuCores), thread preemption (involuntary csw), and robust jitter (CV%) prevent false penalties from vendor D-state kernel threads.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    MetricCatalog.qualityGradeGuide.forEach { (band, desc) ->
+                        Text(
+                            band,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(desc, style = MaterialTheme.typography.bodySmall)
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    MetricCatalog.qualityRuleGuide.forEach { rule ->
+                        Text(
+                            "${rule.criterion} • Target: ${rule.target}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "Deduction: ${rule.penalty}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(rule.scope, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

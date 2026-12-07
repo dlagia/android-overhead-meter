@@ -28,7 +28,15 @@ data class RunQualityAssessment(
     val quality: RunQuality,
     val score: Int,
     val summary: String,
-    val reasons: List<String>
+    val reasons: List<String>,
+    val notes: List<String> = emptyList()
+)
+
+data class QualityRuleItem(
+    val criterion: String,
+    val target: String,
+    val penalty: String,
+    val scope: String
 )
 
 data class UnitGuideItem(
@@ -126,6 +134,8 @@ data class LivePreCheck(
     val rootUsed: Boolean = false,
     val cpuTempC: Double?,
     val loadAvg1m: Double?,
+    val runnableTasks: Int? = null,
+    val cpuCores: Int = 0,
     val batteryPct: Int?,
     val cpuGovernor: String?,
     val status: PreCheckStatus = PreCheckStatus.READY,
@@ -157,6 +167,8 @@ data class EnvironmentInfo(
     val collectorModuleInstalled: Boolean,
     val cpuTempC: Double?,
     val loadAvg1m: Double?,
+    val runnableTasks: Int? = null,
+    val cpuCores: Int = 0,
     val batteryPct: Int?,
     val cpuGovernor: String?,
     val hookMarkersInSelfMaps: List<String>
@@ -636,8 +648,59 @@ object MetricCatalog {
         UnitGuideItem(
             symbol = "csw / VMAs",
             name = "Contention & Maps",
-            scale = "Idle < 50 csw | Busy > 200 csw",
-            meaning = "csw counts forced CPU interruptions during a run. High csw means background apps skewed timing — re-run idle."
+            scale = "Idle < 100 csw | Busy >= 200 csw",
+            meaning = "csw counts forced CPU interruptions during a run. High csw means background apps competed with the probe — re-run idle."
+        ),
+        UnitGuideItem(
+            symbol = "RunQ",
+            name = "Active CPU Runqueue",
+            scale = "runnable / cpuCores (from /proc/loadavg)",
+            meaning = "Counts only actively runnable threads across online cores, excluding vendor D-state kernel threads that inflate 1m loadavg on MediaTek/Exynos/Unisoc kernels."
+        )
+    )
+
+    val qualityGradeGuide: List<Pair<String, String>> = listOf(
+        "80–100 (CLEAN)" to "Cool, low-jitter, uncontended capture — valid for strict A/B comparisons and public reports.",
+        "55–79 (FAIR)" to "Usable capture with minor caveats (e.g., warm SoC, moderate preemption, or powersave) — inspect deductions before strict A/B claims.",
+        "0–54 (NOISY)" to "High thermal throttling, active CPU contention, or sample jitter — let device cool/idle and re-run."
+    )
+
+    val qualityRuleGuide: List<QualityRuleItem> = listOf(
+        QualityRuleItem(
+            criterion = "CPU Thermal State",
+            target = "< 44.0C",
+            penalty = "44.0–49.9C: -20 | >= 50.0C: -35",
+            scope = "Universal ARM SoC die/TSENS guard against thermal throttling."
+        ),
+        QualityRuleItem(
+            criterion = "Active CPU Queue (RunQ)",
+            target = "runnable < max(3, ceil(cores / 2))",
+            penalty = ">= 50% cores: -20 | > cores or (>= 75% cores & load/core >= 1.0): -35",
+            scope = "Core-normalized across 4–10+ core SoCs; excludes vendor D-state loadavg inflation (MediaTek/Exynos/Unisoc)."
+        ),
+        QualityRuleItem(
+            criterion = "CPU Preemption (involuntary csw)",
+            target = "< 100 csw",
+            penalty = "100–199: -15 | >= 200: -30",
+            scope = "Direct RUSAGE_THREAD preemption count during the probe — 100% SoC- & kernel-agnostic."
+        ),
+        QualityRuleItem(
+            criterion = "Core Timing Jitter (max CV%)",
+            target = "< 12.0%",
+            penalty = "12.0–24.9%: -12 | >= 25.0%: -25",
+            scope = "Worst robust CV (1.4826 x MAD / median) across 6 core VFS/procfs probes."
+        ),
+        QualityRuleItem(
+            criterion = "CPU Scaling Governor",
+            target = "Normal (e.g., schedutil / walt)",
+            penalty = "powersave: -15",
+            scope = "Detects frequency-capped powersave mode that skews latency independently of modules."
+        ),
+        QualityRuleItem(
+            criterion = "Audit Scope & FD Hygiene",
+            target = "Root active & FD growth <= +12",
+            penalty = "Non-Root: -10 (max 90/100 CLEAN) | FD growth > +12: -10",
+            scope = "Notes unprivileged scope (no kernel slab/root stack) and guards against FD leaks."
         )
     )
 

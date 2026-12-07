@@ -42,6 +42,12 @@ data class OverlayMountBreakdown(
     val totalOverlayCount: Int get() = moduleOverlayCount + stockRomOverlayCount
 }
 
+data class LoadAvgParsed(
+    val load1m: Double,
+    val runnableTasks: Int? = null,
+    val totalTasks: Int? = null
+)
+
 object ProcParsers {
     private val KB_LINE_REGEX = Regex("^([A-Za-z0-9_()]+):\\s+(\\d+)")
     private val TOTAL_TIME_REGEX = Regex("TotalTime:\\s*(\\d+)")
@@ -95,10 +101,21 @@ object ProcParsers {
         )
     }
 
-    fun parseLoadAvg1m(content: String): Double? {
-        val firstToken = content.trim().split(Regex("\\s+")).firstOrNull() ?: return null
-        return firstToken.toDoubleOrNull()
+    fun parseLoadAvg(content: String): LoadAvgParsed? {
+        val parts = content.trim().split(Regex("\\s+"))
+        val load1m = parts.getOrNull(0)?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+        val rt = parts.getOrNull(3)?.split('/')
+        val runnable = rt?.getOrNull(0)?.toIntOrNull()?.takeIf { it >= 0 }
+        val total = rt?.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 0 }
+        return LoadAvgParsed(
+            load1m = load1m,
+            runnableTasks = runnable,
+            totalTasks = total
+        )
     }
+
+    fun parseLoadAvg1m(content: String): Double? = parseLoadAvg(content)?.load1m
 
     fun parseThermalMilliC(content: String): Double? {
         val raw = content.trim().toDoubleOrNull() ?: return null

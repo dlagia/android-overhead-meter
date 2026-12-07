@@ -6,6 +6,7 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Process
+import io.github.dlagia.aom.math.StatsEngine
 import io.github.dlagia.aom.model.EnvironmentInfo
 import io.github.dlagia.aom.model.LivePreCheck
 import io.github.dlagia.aom.model.PreCheckStatus
@@ -16,6 +17,7 @@ data class RootPreCheckSensors(
     val rootGranted: Boolean = false,
     val cpuTempC: Double? = null,
     val loadAvg1m: Double? = null,
+    val runnableTasks: Int? = null,
     val cpuGovernor: String? = null
 )
 
@@ -31,6 +33,7 @@ data class RootAuditExtras(
     val zygiskModuleCount: Int = 0,
     val collectorInstalled: Boolean = false,
     val loadAvg1m: Double? = null,
+    val runnableTasks: Int? = null,
     val cpuTempC: Double? = null,
     val cpuGovernor: String? = null
 )
@@ -44,11 +47,15 @@ object EnvironmentAudit {
         }
     }
 
-    fun readLoadAvg1m(): Double? {
+    fun readCpuCores(): Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+
+    fun readLoadAvg(): LoadAvgParsed? {
         return runCatching {
-            ProcParsers.parseLoadAvg1m(File("/proc/loadavg").readText())
+            ProcParsers.parseLoadAvg(File("/proc/loadavg").readText())
         }.getOrNull()
     }
+
+    fun readLoadAvg1m(): Double? = readLoadAvg()?.load1m
 
     fun readCpuGovernor(useRoot: Boolean): String? {
         val unpriv = runCatching {
@@ -70,7 +77,10 @@ object EnvironmentAudit {
             typeLower.contains("soc") ||
             typeLower.contains("tsens") ||
             typeLower.contains("mtktscpu") ||
-            typeLower.contains("cluster")
+            typeLower.contains("cluster") ||
+            typeLower == "big" ||
+            typeLower == "mid" ||
+            typeLower == "little"
     }
 
     fun readCpuTempC(useRoot: Boolean): Double? {
@@ -111,7 +121,7 @@ object EnvironmentAudit {
 
     fun parseRootPreCheckOutput(stdout: String): RootPreCheckSensors {
         var uid: String? = null
-        var loadAvg1m: Double? = null
+        var loadParsed: LoadAvgParsed? = null
         var cpuGovernor: String? = null
         var cpuTempC: Double? = null
 
@@ -122,7 +132,7 @@ object EnvironmentAudit {
             val value = line.substring(eq + 1).trim()
             when (key) {
                 "UID" -> uid = value
-                "LOAD" -> if (loadAvg1m == null) loadAvg1m = ProcParsers.parseLoadAvg1m(value)
+                "LOAD" -> if (loadParsed == null) loadParsed = ProcParsers.parseLoadAvg(value)
                 "GOV" -> if (cpuGovernor == null && value.isNotBlank()) cpuGovernor = value
                 "TEMP_CAND", "TEMP" -> if (cpuTempC == null) {
                     cpuTempC = ProcParsers.parseThermalMilliC(value)
@@ -133,7 +143,8 @@ object EnvironmentAudit {
         return RootPreCheckSensors(
             rootGranted = uid == "0",
             cpuTempC = cpuTempC,
-            loadAvg1m = loadAvg1m,
+            loadAvg1m = loadParsed?.load1m,
+            runnableTasks = loadParsed?.runnableTasks,
             cpuGovernor = cpuGovernor
         )
     }
@@ -147,7 +158,7 @@ object EnvironmentAudit {
                 [ -d "${'$'}z" ] || continue
                 t=${'$'}(cat "${'$'}z/type" 2>/dev/null)
                 case "${'$'}t" in
-                    *cpu*|*CPU*|*soc*|*SOC*|*tsens*|*TSENS*|*mtktscpu*|*cluster*|*CLUSTER*)
+                    *cpu*|*CPU*|*soc*|*SOC*|*tsens*|*TSENS*|*mtktscpu*|*cluster*|*CLUSTER*|BIG|MID|LITTLE|big|mid|little)
                         cand=${'$'}(cat "${'$'}z/temp" 2>/dev/null | head -n 1 | tr -d '\r\n')
                         [ -n "${'$'}cand" ] && echo "TEMP_CAND=${'$'}cand"
                         ;;
@@ -176,24 +187,37 @@ object EnvironmentAudit {
         cpuTempC: Double?,
         loadAvg1m: Double?,
         batteryPct: Int?,
-        cpuGovernor: String?
+        cpuGovernor: String?,
+        runnableTasks: Int? = null,
+        cpuCores: Int = 8
     ): LivePreCheck {
+        val cores = StatsEngine.normalizeCpuCores(cpuCores)
+        val elevatedRunQ = StatsEngine.elevatedRunnableThreshold(cores)
         val issues = mutableListOf<String>()
         if (cpuTempC != null && cpuTempC >= 44.0) {
             issues += "CPU hot (${"%.1fC".format(Locale.US, cpuTempC)})"
         }
-        if (loadAvg1m != null && loadAvg1m >= 3.5) {
+        if (runnableTasks != null) {
+            if (runnableTasks >= elevatedRunQ) {
+                issues += "Busy CPU queue (RunQ $runnableTasks/$cores cores)"
+            }
+        } else if (loadAvg1m != null && (loadAvg1m / cores.toDouble()) >= 0.4375) {
             issues += "High load (${"%.2f".format(Locale.US, loadAvg1m)})"
         }
         if (batteryPct != null && batteryPct < 20) {
             issues += "Low battery ($batteryPct%)"
         }
-        if (cpuGovernor == "powersave") {
+        if (cpuGovernor.equals("powersave", ignoreCase = true)) {
             issues += "Powersave governor active"
         }
 
         val allCoreSensorsMissing = cpuTempC == null && loadAvg1m == null && cpuGovernor == null
         val someCoreSensorsMissing = cpuTempC == null || loadAvg1m == null || cpuGovernor == null
+        val dStateNote = if (loadAvg1m != null && StatsEngine.isVendorDStateLoad(loadAvg1m, runnableTasks, cores)) {
+            " Note: Load1m (${"%.2f".format(Locale.US, loadAvg1m)}) includes vendor D-state kernel threads; active RunQ is idle ($runnableTasks/$cores)."
+        } else {
+            ""
+        }
 
         val status = when {
             issues.isNotEmpty() -> PreCheckStatus.CAUTION
@@ -201,21 +225,22 @@ object EnvironmentAudit {
             else -> PreCheckStatus.READY
         }
 
+        val targetHint = "Target: Temp < 44C, RunQ < $elevatedRunQ/$cores cores, Battery >= 20%."
         val advice = when (status) {
             PreCheckStatus.CAUTION ->
-                "Wait before measuring: ${issues.joinToString(" | ")}. Target: Temp < 44C, Load < 3.5, Battery >= 20%."
+                "Wait before measuring: ${issues.joinToString(" | ")}. $targetHint"
             PreCheckStatus.UNVERIFIED -> when {
                 rootRequested && !rootUsed ->
                     "Root access denied or unavailable. Grant su in Magisk/KernelSU/APatch, or switch Root toggle off for Non-Root mode."
                 rootRequested && rootUsed ->
                     "Root active, but this kernel does not expose standard CPU thermal/load/governor paths. Let device stay cool and idle before measuring."
                 else ->
-                    "Sensors blocked by SELinux in Non-Root mode. Enable the Root toggle below (or Root Full mode) to read CPU Temp, Load1m, and Governor."
+                    "Sensors blocked by SELinux in Non-Root mode. Enable the Root toggle below (or Root Full mode) to read CPU Temp, RunQ/Load, and Governor."
             }
             PreCheckStatus.READY -> if (someCoreSensorsMissing) {
-                "Readable sensors look cool and idle (target: Temp < 44C, Load < 3.5). Some fields are N/A on this kernel/mode."
+                "Readable sensors look cool and idle ($targetHint). Some fields are N/A on this kernel/mode.$dStateNote"
             } else {
-                "Device is cool and idle — ready for clean A/B benchmarking (target: Temp < 44C, Load < 3.5)."
+                "Device is cool and idle — ready for clean A/B benchmarking ($targetHint).$dStateNote"
             }
         }
 
@@ -225,6 +250,8 @@ object EnvironmentAudit {
             rootUsed = rootUsed,
             cpuTempC = cpuTempC,
             loadAvg1m = loadAvg1m,
+            runnableTasks = runnableTasks,
+            cpuCores = cores,
             batteryPct = batteryPct,
             cpuGovernor = cpuGovernor,
             status = status,
@@ -235,7 +262,8 @@ object EnvironmentAudit {
 
     fun runLivePreCheck(context: Context, useRoot: Boolean = false): LivePreCheck {
         var temp = readCpuTempC(useRoot = false)
-        var load = readLoadAvg1m()
+        var loadParsed = readLoadAvg()
+        val cores = readCpuCores()
         val battery = readBatteryPct(context)
         var gov = readCpuGovernor(useRoot = false)
         // Non-invasive hint: avoids unsolicited Superuser popups when Root toggle is off.
@@ -246,7 +274,12 @@ object EnvironmentAudit {
             val rootSensors = readPreCheckSensorsViaRoot()
             rootUsed = rootSensors.rootGranted
             if (temp == null) temp = rootSensors.cpuTempC
-            if (load == null) load = rootSensors.loadAvg1m
+            if (loadParsed == null && rootSensors.loadAvg1m != null) {
+                loadParsed = LoadAvgParsed(
+                    load1m = rootSensors.loadAvg1m,
+                    runnableTasks = rootSensors.runnableTasks
+                )
+            }
             if (gov == null) gov = rootSensors.cpuGovernor
         }
 
@@ -255,9 +288,11 @@ object EnvironmentAudit {
             rootRequested = useRoot,
             rootUsed = rootUsed,
             cpuTempC = temp,
-            loadAvg1m = load,
+            loadAvg1m = loadParsed?.load1m,
             batteryPct = battery,
-            cpuGovernor = gov
+            cpuGovernor = gov,
+            runnableTasks = loadParsed?.runnableTasks,
+            cpuCores = cores
         )
     }
 
@@ -412,7 +447,7 @@ object EnvironmentAudit {
                 [ -d "${'$'}z" ] || continue
                 t=${'$'}(cat "${'$'}z/type" 2>/dev/null)
                 case "${'$'}t" in
-                    *cpu*|*CPU*|*soc*|*SOC*|*tsens*|*TSENS*|*mtktscpu*|*cluster*|*CLUSTER*)
+                    *cpu*|*CPU*|*soc*|*SOC*|*tsens*|*TSENS*|*mtktscpu*|*cluster*|*CLUSTER*|BIG|MID|LITTLE|big|mid|little)
                         cand=${'$'}(cat "${'$'}z/temp" 2>/dev/null | head -n 1 | tr -d '\r\n')
                         [ -n "${'$'}cand" ] && echo "TEMP_CAND=${'$'}cand"
                         ;;
@@ -450,6 +485,7 @@ object EnvironmentAudit {
             moduleOverlayCount = ovBreakdown.moduleOverlayCount,
             stockRomOverlayCount = ovBreakdown.stockRomOverlayCount
         )
+        val parsedLoad = kv["LOAD"]?.let { ProcParsers.parseLoadAvg(it) }
         return RootAuditExtras(
             rootManager = rmName,
             susfsStatus = if (susVer == "none") "Not detected" else "Active / Detected",
@@ -461,7 +497,8 @@ object EnvironmentAudit {
             enabledModuleCount = kv["ME"]?.toIntOrNull() ?: 0,
             zygiskModuleCount = kv["MZ"]?.toIntOrNull() ?: 0,
             collectorInstalled = kv["COL"] == "1",
-            loadAvg1m = kv["LOAD"]?.let { ProcParsers.parseLoadAvg1m(it) },
+            loadAvg1m = parsedLoad?.load1m,
+            runnableTasks = parsedLoad?.runnableTasks,
             cpuTempC = parsedTempC ?: kv["TEMP"]?.let { ProcParsers.parseThermalMilliC(it) },
             cpuGovernor = kv["GOV"]?.takeIf { it.isNotBlank() }
         )
@@ -474,6 +511,9 @@ object EnvironmentAudit {
         hookMarkers: List<String>
     ): EnvironmentInfo {
         val rootAudit = if (rootUsed) collectRootAudit() else RootAuditExtras()
+        val unprivLoad = readLoadAvg()
+        val load1m = unprivLoad?.load1m ?: rootAudit.loadAvg1m
+        val runnable = unprivLoad?.runnableTasks ?: rootAudit.runnableTasks
         return EnvironmentInfo(
             deviceModel = Build.MODEL ?: "unknown",
             manufacturer = Build.MANUFACTURER ?: "unknown",
@@ -497,7 +537,9 @@ object EnvironmentAudit {
             zygiskModuleCount = rootAudit.zygiskModuleCount,
             collectorModuleInstalled = rootAudit.collectorInstalled,
             cpuTempC = readCpuTempC(useRoot = false) ?: rootAudit.cpuTempC,
-            loadAvg1m = readLoadAvg1m() ?: rootAudit.loadAvg1m,
+            loadAvg1m = load1m,
+            runnableTasks = runnable,
+            cpuCores = readCpuCores(),
             batteryPct = readBatteryPct(context),
             cpuGovernor = readCpuGovernor(useRoot = false) ?: rootAudit.cpuGovernor,
             hookMarkersInSelfMaps = hookMarkers

@@ -9,11 +9,11 @@ Follow these procedures to obtain clean, reproducible, low-noise overhead measur
 1. Wait **2–3 minutes** after reboot so media indexing, DexOpt, and boot broadcasts settle.
 2. Check the **Stability Pre-Check** banner at the top of the **Measure** tab:
    - If `Temp / Load1m / Gov` show `N/A` (`UNVERIFIED`), SELinux is blocking unprivileged reads. Enable **`Read Temp / Load / Gov with Root (su)`** inside the pre-check card (or select **`ROOT FULL`**) to read live sensors cleanly.
-   - Status shows **`READY`** (and after capture, check **`Run Quality: CLEAN`**)
+   - Status shows **`READY`** (and after capture, check **`Run Quality: CLEAN (80–100/100)`** — tap the Run Quality card or open the **Guide** tab to inspect the universal scoring rubric)
    - CPU temperature `< 44°C` (disconnect fast charging)
-   - 1-minute load average `< 3.5`
+   - Active CPU runqueue (`RunQ`) idle: `< max(3, ceil(cores / 2))` (e.g., `< 4/8` on 8-core SoCs, `< 3/4` on 4-core SoCs). High `Load1m` with idle `RunQ` on MediaTek/Exynos/Unisoc kernels is normal vendor `D-state` behavior and incurs **0 penalty**.
    - Battery `>= 20%` (Battery Saver off)
-   - Same CPU governor between Baseline A and Target B (e.g., `schedutil`)
+   - Same normal CPU governor between Baseline A and Target B (e.g., `schedutil`; avoid `powersave`)
 3. Choose the right run mode:
    - **`AUTO`**: measures all Non-Root + Root metrics (SuSFS, Mount Mode, Kernel Slab, Zygote/system_server PSS, Boot phases) without leaving the app.
    - **`NON ROOT ONLY`**: never invokes `su`; measures unprivileged App UID metrics only.
@@ -33,7 +33,7 @@ Follow these procedures to obtain clean, reproducible, low-noise overhead measur
 
 ## Scenario 2: Single Root Module Overhead
 
-1. *(Optional, recommended for boot phase timing)* Flash `aom-collector-v1.3.3.zip` in Magisk / KernelSU / APatch. It has **0 background daemons, 0 mounts, and 0 Zygisk code**. See [INSTALL_AND_UNINSTALL.md](INSTALL_AND_UNINSTALL.md) for full setup and verification steps.
+1. *(Optional, recommended for boot phase timing)* Flash `aom-collector-v1.4.0.zip` in Magisk / KernelSU / APatch. It has **0 background daemons, 0 mounts, and 0 Zygisk code**. See [INSTALL_AND_UNINSTALL.md](INSTALL_AND_UNINSTALL.md) for full setup and verification steps.
 2. **Capture Baseline (A)**:
    - Disable the target module (leave only `aom_collector` enabled if installed), reboot, wait 2–3 minutes idle.
    - Select **`AUTO`** (or **`ROOT FULL`** to include cold-start), label `Baseline 0 Mods`, tap **Run Benchmark**.

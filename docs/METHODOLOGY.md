@@ -106,12 +106,38 @@ Boot phase times (`boot_completed_ms`, `boot_post_fs_data_ms`) and `cold_start_m
 
 ---
 
-## 5. Environment Stability Guard
+## 5. Universal Run Quality Score Standard & Stability Guard (All Kernels & SoCs)
 
-AOM flags an A/B comparison whenever confounding variables shift between runs:
+### Universal Run Quality Score (`0–100`)
+Each benchmark snapshot starts at **100 points** (clamped to `[0, 100]`) and deducts points only for hardware-normalized, kernel-agnostic instability signals across all ARM SoCs (`4` to `10+` cores; Snapdragon, MediaTek, Exynos, Tensor, Kirin, Unisoc) and Linux kernels (`4.14` Non-GKI through `6.x` GKI):
+
+- **Grade Bands**:
+  - `80–100` -> **`CLEAN`**: stable idle capture, safe for strict A/B comparisons.
+  - `55–79` -> **`FAIR`**: usable capture with minor caveats; review deductions before strict claims.
+  - `0–54` -> **`NOISY`**: significant thermal, scheduler, or jitter disturbance; cool/idle and re-run.
+
+- **Core-Normalized Active CPU Runqueue (`RunQ`) vs Linux `D-state` Load**:
+  Linux `/proc/loadavg` (`load1m load5m load15m runnable/total last_pid`) counts both actively runnable (`R`) tasks and uninterruptible sleep (`D-state`) kernel threads in `load1m`. Vendor kernels (notably MediaTek, Exynos, and Unisoc) frequently hold 15–30 vendor threads permanently in `D-state`, producing idle `load1m = 20–30` even when CPU utilization is near zero.
+  Let $C = \text{online CPU cores}$ (defaulting to $8$ only for legacy JSON snapshots missing `cpuCores`):
+  $$R_{\text{elev}} = \max\!\left(3,\; \lceil 0.50 \cdot C \rceil\right), \qquad R_{\text{high}} = \max\!\left(3,\; \lceil 0.75 \cdot C \rceil\right), \qquad R_{\text{heavy}} = C + 1$$
+  - `runnable >= R_heavy` or (`runnable >= R_high` and `load1m / C >= 1.0`): **`-35`**
+  - `runnable >= R_elev`: **`-20`**
+  - `runnable < R_elev` with `load1m / C >= 1.0`: **`0` penalty** (annotated as vendor `D-state` kernel-thread load inflation)
+  - Legacy JSON snapshots without `runnable`: fallback to `load1m / C >= 1.0` (`-35`) or `>= 0.4375` (`-20`).
+
+- **All Six Universal Deductions**:
+  1. **CPU Thermal State**: `44.0–49.9°C` (`-20`), `>= 50.0°C` (`-35`).
+  2. **Active CPU Queue (`RunQ`)**: core-normalized thresholds above (`-20` / `-35`).
+  3. **CPU Preemption (`cpu_involuntary_csw`)**: `100–199` (`-15`), `>= 200` (`-30`).
+  4. **Core Timing Jitter (`max robustCvPct` across the 6 core VFS/procfs probes)**: `12.0–24.9%` (`-12`), `>= 25.0%` (`-25`).
+  5. **CPU Scaling Governor**: `powersave` active (`-15`).
+  6. **Audit Scope & FD Hygiene**: Non-Root capture (`-10`, capping clean Non-Root runs at `90/100 CLEAN`); open FD growth `> +12` during capture (`-10`).
+
+### A/B Comparison Environment Guard
+AOM also flags an A/B comparison whenever confounding variables shift between runs:
 - Different device model or ROM build fingerprint
 - Different kernel release (expected only during deliberate kernel A/B testing)
 - CPU scaling governor mismatch (e.g., `schedutil` vs `powersave`)
-- CPU temperature gap $\ge 6.0^\circ\text{C}$ or run temperature $\ge 45^\circ\text{C}$
-- 1-minute `loadavg` difference $\ge 2.0$ or involuntary context switches $> 250$
-- Native probe FD leak (`native_fds_after != native_fds_before`) or significant process-wide FD growth (`> 8` FDs) during a run
+- CPU temperature gap $\ge 6.0^\circ\text{C}$ or run temperature $\ge 44^\circ\text{C}$
+- Active CPU runqueue (`RunQ`) imbalance (`|RunQ_A - RunQ_B| >= max(2, C / 2)` or either run `>= R_elev`) or involuntary context-switch gap (`>= 120` with max `>= 150`)
+- Native probe FD leak (`native_fds_after > native_fds_before + 1`) or significant process-wide FD growth (`> +12` FDs) during a run

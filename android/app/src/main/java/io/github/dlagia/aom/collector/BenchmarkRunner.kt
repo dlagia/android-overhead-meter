@@ -161,10 +161,16 @@ class BenchmarkRunner(private val context: Context) {
             hookMarkers = nativeRes.detectedHookMarkers
         )
 
-        if (env.cpuTempC != null && env.cpuTempC >= 45.0) {
+        if (env.cpuTempC != null && env.cpuTempC >= 44.0) {
             warnings += "Elevated CPU temperature (${"%.1f".format(Locale.US, env.cpuTempC)}C). Results may reflect thermal throttling."
         }
-        if (env.loadAvg1m != null && env.loadAvg1m >= 4.0) {
+        val cores = StatsEngine.normalizeCpuCores(env.cpuCores)
+        val elevatedRunQ = StatsEngine.elevatedRunnableThreshold(cores)
+        if (env.runnableTasks != null) {
+            if (env.runnableTasks >= elevatedRunQ) {
+                warnings += "Busy active CPU queue (RunQ=${env.runnableTasks}/$cores cores). Let the device idle before comparing."
+            }
+        } else if (env.loadAvg1m != null && (env.loadAvg1m / cores.toDouble()) >= 0.5) {
             warnings += "Elevated 1m load average (${"%.2f".format(Locale.US, env.loadAvg1m)}). Let the device idle before comparing."
         }
 
@@ -179,7 +185,7 @@ class BenchmarkRunner(private val context: Context) {
         }
 
         val fdsAfter = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
-        if (fdsBefore >= 0 && fdsAfter >= 0 && fdsAfter > fdsBefore + 8) {
+        if (fdsBefore >= 0 && fdsAfter >= 0 && fdsAfter > fdsBefore + 12) {
             warnings += "Process FD growth during run: before=$fdsBefore, after=$fdsAfter."
         }
 

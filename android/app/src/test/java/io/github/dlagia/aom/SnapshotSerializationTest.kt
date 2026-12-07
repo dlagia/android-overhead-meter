@@ -43,6 +43,8 @@ class SnapshotSerializationTest {
                 collectorModuleInstalled = true,
                 cpuTempC = 37.5,
                 loadAvg1m = null,
+                runnableTasks = 1,
+                cpuCores = 8,
                 batteryPct = 78,
                 cpuGovernor = "schedutil",
                 hookMarkersInSelfMaps = listOf("rezygisk")
@@ -70,6 +72,8 @@ class SnapshotSerializationTest {
         assertEquals("NoMount (Active)", restored.environment.mountMode)
         assertEquals(37.5, restored.environment.cpuTempC!!, 1e-6)
         assertNull(restored.environment.loadAvg1m)
+        assertEquals(1, restored.environment.runnableTasks)
+        assertEquals(8, restored.environment.cpuCores)
         assertEquals("schedutil", restored.environment.cpuGovernor)
         assertEquals(listOf("rezygisk"), restored.environment.hookMarkersInSelfMaps)
         assertEquals(1420.5, restored.metrics["vfs_stat_sus_paths_ns"]!!.value, 1e-6)
@@ -124,9 +128,13 @@ class SnapshotSerializationTest {
         )
         val json = SnapshotStore.toJson(snap)
         json.getJSONObject("environment").remove("mountMode")
+        json.getJSONObject("environment").remove("runnableTasks")
+        json.getJSONObject("environment").remove("cpuCores")
         val restored = SnapshotStore.fromJson(json)
         assertNull(restored.environment.cpuTempC)
         assertNull(restored.environment.loadAvg1m)
+        assertNull(restored.environment.runnableTasks)
+        assertEquals(0, restored.environment.cpuCores)
         assertEquals("Not checked (Non-Root)", restored.environment.mountMode)
         assertEquals(0.0, restored.metrics["vfs_stat_existing_ns"]!!.value, 1e-6)
     }

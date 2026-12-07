@@ -106,4 +106,21 @@ class ProcParsersTest {
         assertEquals(3, breakdown.stockRomOverlayCount)
         assertEquals(6, breakdown.totalOverlayCount)
     }
+
+    @Test
+    fun parseLoadAvgExtractsLoad1mAndRunnableTasks() {
+        val mtk = ProcParsers.parseLoadAvg("27.42 27.08 27.27 1/3507 13282")
+        assertNotNull(mtk)
+        assertEquals(27.42, mtk!!.load1m, 1e-6)
+        assertEquals(1, mtk.runnableTasks)
+        assertEquals(3507, mtk.totalTasks)
+
+        val partial = ProcParsers.parseLoadAvg("1.25")
+        assertNotNull(partial)
+        assertEquals(1.25, partial!!.load1m, 1e-6)
+        assertNull(partial.runnableTasks)
+
+        assertNull(ProcParsers.parseLoadAvg("-1.0 0.0 0.0 1/100 1"))
+        assertNull(ProcParsers.parseLoadAvg("invalid"))
+    }
 }

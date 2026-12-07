@@ -130,6 +130,7 @@ object LogExporter {
             sb.appendLine("Mode        : ${s.mode.name}")
             sb.appendLine("Run Quality : ${q.quality.label} (score=${q.score}/100) - ${q.summary}")
             q.reasons.forEach { sb.appendLine("  ! $it") }
+            q.notes.forEach { sb.appendLine("  i $it") }
             sb.appendLine("Device      : ${e.manufacturer} ${e.deviceModel} (Android ${e.androidVersion}, API ${e.apiLevel}, ${e.abi})")
             sb.appendLine("Fingerprint : ${e.buildFingerprint}")
             sb.appendLine("Kernel      : ${e.kernelRelease}")
@@ -137,7 +138,8 @@ object LogExporter {
             sb.appendLine("SuSFS       : ${e.susfsStatus} (${e.susfsVersion}) | MountMode=${e.mountMode}")
             sb.appendLine("Zygisk/Hook : zygisk=${e.zygiskEngine} | lsposed=${e.lsposedStatus} | selfMapsMarkers=${e.hookMarkersInSelfMaps}")
             sb.appendLine("Modules     : enabled=${e.enabledModuleCount}/${e.moduleCount} (zygisk=${e.zygiskModuleCount}) | collector=${e.collectorModuleInstalled}")
-            sb.appendLine("Stability   : temp=${e.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | load1m=${e.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | gov=${e.cpuGovernor ?: "N/A"} | bat=${e.batteryPct?.let { "$it%" } ?: "N/A"} | fd=${s.openFdsBefore}->${s.openFdsAfter}")
+            val runQLog = e.runnableTasks?.let { "runq=$it/${StatsEngine.normalizeCpuCores(e.cpuCores)} | " } ?: ""
+            sb.appendLine("Stability   : temp=${e.cpuTempC?.let { "%.1fC".format(Locale.US, it) } ?: "N/A"} | ${runQLog}load1m=${e.loadAvg1m?.let { "%.2f".format(Locale.US, it) } ?: "N/A"} | gov=${e.cpuGovernor ?: "N/A"} | bat=${e.batteryPct?.let { "$it%" } ?: "N/A"} | fd=${s.openFdsBefore}->${s.openFdsAfter}")
             if (s.warnings.isNotEmpty()) {
                 sb.appendLine("Warnings    :")
                 s.warnings.forEach { sb.appendLine("  * $it") }
@@ -157,6 +159,15 @@ object LogExporter {
         sb.appendLine("=== UNIT & INTERPRETATION GUIDE ===")
         for (u in MetricCatalog.unitGuide) {
             sb.appendLine("  * ${u.symbol} (${u.name}): ${u.scale} -- ${u.meaning}")
+        }
+        sb.appendLine()
+
+        sb.appendLine("=== RUN QUALITY SCORE STANDARD (0-100, ALL KERNELS & SOCS) ===")
+        for ((band, desc) in MetricCatalog.qualityGradeGuide) {
+            sb.appendLine("  * $band: $desc")
+        }
+        for (rule in MetricCatalog.qualityRuleGuide) {
+            sb.appendLine("  - ${rule.criterion} | Target: ${rule.target} | Penalty: ${rule.penalty} | ${rule.scope}")
         }
         sb.appendLine()
 

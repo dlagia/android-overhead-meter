@@ -36,35 +36,81 @@ object StatsEngine {
         "proc_mountinfo_read_us"
     )
 
+    fun normalizeCpuCores(cpuCores: Int): Int = if (cpuCores > 0) cpuCores else 8
+
+    fun elevatedRunnableThreshold(cpuCores: Int): Int {
+        val cores = normalizeCpuCores(cpuCores)
+        return maxOf(3, ceil(cores * 0.5).toInt())
+    }
+
+    fun highPressureRunnableThreshold(cpuCores: Int): Int {
+        val cores = normalizeCpuCores(cpuCores)
+        return maxOf(3, ceil(cores * 0.75).toInt())
+    }
+
+    fun heavyRunnableThreshold(cpuCores: Int): Int = normalizeCpuCores(cpuCores) + 1
+
+    fun isVendorDStateLoad(loadAvg1m: Double?, runnableTasks: Int?, cpuCores: Int): Boolean {
+        if (loadAvg1m == null || runnableTasks == null) return false
+        val cores = normalizeCpuCores(cpuCores)
+        return runnableTasks < elevatedRunnableThreshold(cores) &&
+            (loadAvg1m / cores.toDouble()) >= 1.0
+    }
+
     fun assessRunQuality(snapshot: BenchmarkSnapshot): RunQualityAssessment {
         var score = 100
         val reasons = mutableListOf<String>()
+        val notes = mutableListOf<String>()
         val env = snapshot.environment
+        val cores = normalizeCpuCores(env.cpuCores)
 
         val temp = env.cpuTempC
         if (temp != null) {
             when {
                 temp >= 50.0 -> {
                     score -= 35
-                    reasons += "High CPU temp (${"%.1fC".format(Locale.US, temp)}) — thermal throttling likely; cool below 44C."
+                    reasons += "High CPU temp (${"%.1fC".format(Locale.US, temp)}) — thermal throttling likely; cool below 44C (-35)."
                 }
                 temp >= 44.0 -> {
                     score -= 20
-                    reasons += "Warm CPU temp (${"%.1fC".format(Locale.US, temp)}) — wait until < 44C for tight A/B tests."
+                    reasons += "Warm CPU temp (${"%.1fC".format(Locale.US, temp)}) — wait until < 44C for tight A/B tests (-20)."
                 }
             }
         }
 
         val load = env.loadAvg1m
-        if (load != null) {
+        val runnable = env.runnableTasks
+        val elevatedRunQ = elevatedRunnableThreshold(cores)
+        val highPressureRunQ = highPressureRunnableThreshold(cores)
+        val heavyRunQ = heavyRunnableThreshold(cores)
+        if (runnable != null) {
+            val loadPerCore = if (load != null) load / cores.toDouble() else 0.0
             when {
-                load >= 8.0 -> {
+                runnable >= heavyRunQ || (runnable >= highPressureRunQ && loadPerCore >= 1.0) -> {
                     score -= 35
-                    reasons += "Heavy background load (1m load=${"%.2f".format(Locale.US, load)}) — wait until idle (< 3.5)."
+                    val loadSuffix = load?.let { ", 1m load=${"%.2f".format(Locale.US, it)}" } ?: ""
+                    reasons += "Heavy active CPU queue (RunQ=$runnable/$cores cores$loadSuffix) — wait until RunQ < $elevatedRunQ (-35)."
                 }
-                load >= 3.5 -> {
+                runnable >= elevatedRunQ -> {
                     score -= 20
-                    reasons += "Elevated background load (1m load=${"%.2f".format(Locale.US, load)}) — let device settle."
+                    val loadSuffix = load?.let { ", 1m load=${"%.2f".format(Locale.US, it)}" } ?: ""
+                    reasons += "Elevated active CPU queue (RunQ=$runnable/$cores cores$loadSuffix) — let device settle (-20)."
+                }
+                load != null && isVendorDStateLoad(load, runnable, cores) -> {
+                    notes += "1m load=${"%.2f".format(Locale.US, load)} reflects uninterruptible D-state vendor kernel threads; active RunQ is idle ($runnable/$cores cores) — no penalty."
+                }
+            }
+        } else if (load != null) {
+            // Backward-compatible fallback for legacy snapshots saved without runnableTasks.
+            val loadPerCore = load / cores.toDouble()
+            when {
+                loadPerCore >= 1.0 -> {
+                    score -= 35
+                    reasons += "Heavy background load (1m load=${"%.2f".format(Locale.US, load)}, ${"%.2f".format(Locale.US, loadPerCore)}/core) — wait until idle (-35)."
+                }
+                loadPerCore >= 0.4375 -> {
+                    score -= 20
+                    reasons += "Elevated background load (1m load=${"%.2f".format(Locale.US, load)}, ${"%.2f".format(Locale.US, loadPerCore)}/core) — let device settle (-20)."
                 }
             }
         }
@@ -74,11 +120,11 @@ object StatsEngine {
             when {
                 csw >= 200.0 -> {
                     score -= 30
-                    reasons += "High CPU preemption (${"%.0f".format(Locale.US, csw)} involuntary csw) — background apps competed during probe."
+                    reasons += "High CPU preemption (${"%.0f".format(Locale.US, csw)} involuntary csw) — background apps competed during probe (-30)."
                 }
                 csw >= 100.0 -> {
                     score -= 15
-                    reasons += "Moderate CPU preemption (${"%.0f".format(Locale.US, csw)} involuntary csw)."
+                    reasons += "Moderate CPU preemption (${"%.0f".format(Locale.US, csw)} involuntary csw) (-15)."
                 }
             }
         }
@@ -95,27 +141,32 @@ object StatsEngine {
         when {
             maxCv >= 25.0 -> {
                 score -= 25
-                reasons += "High timing jitter (CV=${"%.1f%%".format(Locale.US, maxCv)} on $maxCvTitle) — samples were disturbed."
+                reasons += "High timing jitter (CV=${"%.1f%%".format(Locale.US, maxCv)} on $maxCvTitle) — samples were disturbed (-25)."
             }
             maxCv >= 12.0 -> {
                 score -= 12
-                reasons += "Moderate timing jitter (CV=${"%.1f%%".format(Locale.US, maxCv)} on $maxCvTitle)."
+                reasons += "Moderate timing jitter (CV=${"%.1f%%".format(Locale.US, maxCv)} on $maxCvTitle) (-12)."
             }
+        }
+
+        if (env.cpuGovernor.equals("powersave", ignoreCase = true)) {
+            score -= 15
+            reasons += "Powersave CPU governor active — frequencies capped at minimum; switch to normal governor for A/B tests (-15)."
         }
 
         if (!env.rootUsed) {
             score -= 10
             val missingSensors = env.cpuTempC == null || env.loadAvg1m == null
             reasons += if (missingSensors) {
-                "Non-Root capture: CPU temp, 1m load, root stack, and boot metrics were not audited."
+                "Non-Root capture: CPU temp, active RunQ/load, root stack, and boot metrics were not audited (-10)."
             } else {
-                "Non-Root capture: root stack, kernel slab, and boot metrics were not audited."
+                "Non-Root capture: root stack, kernel slab, and boot metrics were not audited (-10)."
             }
         }
 
         if (snapshot.openFdsBefore >= 0 && snapshot.openFdsAfter > snapshot.openFdsBefore + 12) {
             score -= 10
-            reasons += "Open FD count grew during capture (${snapshot.openFdsBefore} -> ${snapshot.openFdsAfter})."
+            reasons += "Open FD count grew during capture (${snapshot.openFdsBefore} -> ${snapshot.openFdsAfter}) (-10)."
         }
 
         val clamped = score.coerceIn(0, 100)
@@ -133,7 +184,8 @@ object StatsEngine {
             quality = quality,
             score = clamped,
             summary = summary,
-            reasons = reasons
+            reasons = reasons,
+            notes = notes
         )
     }
 
@@ -495,13 +547,23 @@ object StatsEngine {
         if (tA != null && tB != null && abs(tA - tB) >= 6.0) {
             w += "Large CPU temperature gap (${"%.1f".format(Locale.US, tA)}C vs ${"%.1f".format(Locale.US, tB)}C): thermal throttling may skew latency."
         }
-        val lA = a.environment.loadAvg1m
-        val lB = b.environment.loadAvg1m
-        if (lA != null && lB != null && abs(lA - lB) >= 2.0) {
-            w += "Background CPU load (1m loadavg) differs significantly (${"%.2f".format(Locale.US, lA)} vs ${"%.2f".format(Locale.US, lB)})."
+        val rA = a.environment.runnableTasks
+        val rB = b.environment.runnableTasks
+        val coresCmp = normalizeCpuCores(maxOf(a.environment.cpuCores, b.environment.cpuCores))
+        val elevatedCmp = elevatedRunnableThreshold(coresCmp)
+        if (rA != null && rB != null) {
+            if (abs(rA - rB) >= maxOf(2, coresCmp / 2) || rA >= elevatedCmp || rB >= elevatedCmp) {
+                w += "Active CPU runqueue differs or was busy (RunQ $rA/$coresCmp vs $rB/$coresCmp cores)."
+            }
+        } else {
+            val lA = a.environment.loadAvg1m
+            val lB = b.environment.loadAvg1m
+            if (lA != null && lB != null && abs(lA - lB) >= maxOf(2.0, coresCmp * 0.4)) {
+                w += "Background CPU load (1m loadavg) differs significantly (${"%.2f".format(Locale.US, lA)} vs ${"%.2f".format(Locale.US, lB)})."
+            }
         }
-        val fdLeakA = a.openFdsBefore >= 0 && a.openFdsAfter >= 0 && (a.openFdsAfter - a.openFdsBefore) > 8
-        val fdLeakB = b.openFdsBefore >= 0 && b.openFdsAfter >= 0 && (b.openFdsAfter - b.openFdsBefore) > 8
+        val fdLeakA = a.openFdsBefore >= 0 && a.openFdsAfter >= 0 && (a.openFdsAfter - a.openFdsBefore) > 12
+        val fdLeakB = b.openFdsBefore >= 0 && b.openFdsAfter >= 0 && (b.openFdsAfter - b.openFdsBefore) > 12
         if (fdLeakA || fdLeakB) {
             w += "Internal audit alert: open file descriptor count grew significantly during a run."
         }
@@ -511,7 +573,13 @@ object StatsEngine {
             w += "CPU preemption gap (${"%.0f".format(Locale.US, cswA)} vs ${"%.0f".format(Locale.US, cswB)} involuntary csw): one run faced much heavier background CPU load."
         }
         if (!a.environment.rootUsed || !b.environment.rootUsed) {
-            w += "Non-Root capture in at least one snapshot: CPU temperature, 1m load, and root/module audit were unavailable."
+            val missingAnySensor = a.environment.cpuTempC == null || b.environment.cpuTempC == null ||
+                a.environment.loadAvg1m == null || b.environment.loadAvg1m == null
+            w += if (missingAnySensor) {
+                "Non-Root capture in at least one snapshot: some thermal/load sensors and root/module audits were unavailable."
+            } else {
+                "Non-Root capture in at least one snapshot: root stack, kernel slab, and boot metrics were unavailable."
+            }
         }
         val entriesA = a.metrics["vfs_getdents64_ns"]?.detail?.let { ENTRIES_COUNT_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
         val entriesB = b.metrics["vfs_getdents64_ns"]?.detail?.let { ENTRIES_COUNT_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }

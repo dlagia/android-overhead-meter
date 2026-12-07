@@ -115,6 +115,8 @@ class SnapshotStore(context: Context) {
                 put("collectorModuleInstalled", s.environment.collectorModuleInstalled)
                 put("cpuTempC", finiteOrNull(s.environment.cpuTempC))
                 put("loadAvg1m", finiteOrNull(s.environment.loadAvg1m))
+                put("runnableTasks", s.environment.runnableTasks ?: JSONObject.NULL)
+                put("cpuCores", s.environment.cpuCores)
                 put("batteryPct", s.environment.batteryPct ?: JSONObject.NULL)
                 put("cpuGovernor", s.environment.cpuGovernor ?: JSONObject.NULL)
                 put("hookMarkersInSelfMaps", JSONArray(s.environment.hookMarkersInSelfMaps))
@@ -195,6 +197,12 @@ class SnapshotStore(context: Context) {
                 collectorModuleInstalled = envObj.optBoolean("collectorModuleInstalled", false),
                 cpuTempC = if (envObj.isNull("cpuTempC")) null else envObj.optDouble("cpuTempC").takeIf { it.isFinite() },
                 loadAvg1m = if (envObj.isNull("loadAvg1m")) null else envObj.optDouble("loadAvg1m").takeIf { it.isFinite() },
+                runnableTasks = if (!envObj.has("runnableTasks") || envObj.isNull("runnableTasks")) {
+                    null
+                } else {
+                    envObj.optInt("runnableTasks", -1).takeIf { it >= 0 }
+                },
+                cpuCores = envObj.optInt("cpuCores", 0).coerceAtLeast(0),
                 batteryPct = if (envObj.isNull("batteryPct")) null else envObj.optInt("batteryPct"),
                 cpuGovernor = if (envObj.isNull("cpuGovernor")) null else envObj.optString("cpuGovernor"),
                 hookMarkersInSelfMaps = markers

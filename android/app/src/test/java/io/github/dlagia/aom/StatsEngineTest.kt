@@ -223,4 +223,45 @@ class StatsEngineTest {
         assertEquals("N/A", MetricCatalog.formatValueWithFriendlyUnit(Double.NaN, "ns"))
         assertEquals("N/A", MetricCatalog.formatValueWithFriendlyUnit(Double.POSITIVE_INFINITY, "us"))
     }
+
+    @Test
+    fun assessRunQualityUniversalRubricHandlesDStateCoreCountsAndPowersave() {
+        val base = snapshot("u", "MTK Idle", statSus = 1200.0, pssKb = 40000.0, tempC = 38.0)
+
+        // MediaTek / Exynos / Unisoc idle: high D-state 1m load, but RunQ=1/8 and low csw -> 100/100 CLEAN + info note
+        val mtkDState = base.copy(
+            environment = base.environment.copy(loadAvg1m = 27.42, runnableTasks = 1, cpuCores = 8),
+            metrics = base.metrics + ("cpu_involuntary_csw" to MetricMeasurement("cpu_involuntary_csw", 52.0))
+        )
+        val qMtk = StatsEngine.assessRunQuality(mtkDState)
+        assertEquals(RunQuality.CLEAN, qMtk.quality)
+        assertEquals(100, qMtk.score)
+        assertTrue(qMtk.reasons.isEmpty())
+        assertTrue(qMtk.notes.any { it.contains("D-state") })
+
+        // Busy 8-core Snapdragon: RunQ=6/8 with load/core >= 1.0 -> -35 (65/100 FAIR)
+        val busy8 = base.copy(
+            environment = base.environment.copy(loadAvg1m = 9.5, runnableTasks = 6, cpuCores = 8)
+        )
+        val qBusy8 = StatsEngine.assessRunQuality(busy8)
+        assertEquals(65, qBusy8.score)
+        assertEquals(RunQuality.FAIR, qBusy8.quality)
+        assertTrue(qBusy8.reasons.any { it.contains("RunQ=6/8") })
+
+        // 4-core SoC with RunQ=3/4 and low load1m -> -20 (80/100 CLEAN)
+        val busy4 = base.copy(
+            environment = base.environment.copy(loadAvg1m = 2.0, runnableTasks = 3, cpuCores = 4)
+        )
+        val qBusy4 = StatsEngine.assessRunQuality(busy4)
+        assertEquals(80, qBusy4.score)
+        assertTrue(qBusy4.reasons.any { it.contains("RunQ=3/4") })
+
+        // Powersave governor deducts -15 (85/100)
+        val powersave = base.copy(
+            environment = base.environment.copy(cpuGovernor = "powersave", runnableTasks = 1, cpuCores = 8)
+        )
+        val qPs = StatsEngine.assessRunQuality(powersave)
+        assertEquals(85, qPs.score)
+        assertTrue(qPs.reasons.any { it.contains("Powersave") })
+    }
 }
