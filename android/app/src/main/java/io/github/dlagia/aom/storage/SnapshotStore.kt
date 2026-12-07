@@ -50,27 +50,33 @@ class SnapshotStore(context: Context) {
     }
 
     fun exportSnapshotJson(snapshot: BenchmarkSnapshot): File {
-        val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val file = File(exportsDir, "aom-snapshot-$ts.json")
-        file.writeText(toJson(snapshot).toString(2))
-        pruneOldExports(keepLatest = 5)
-        return file
+        return writeAtomicExport("aom-snapshot", "json", toJson(snapshot).toString(2))
     }
 
     fun exportComparisonMarkdown(report: ComparisonReport): File {
-        val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val file = File(exportsDir, "aom-compare-$ts.md")
-        file.writeText(LogExporter.buildComparisonMarkdownText(report))
-        pruneOldExports(keepLatest = 5)
-        return file
+        return writeAtomicExport("aom-compare", "md", LogExporter.buildComparisonMarkdownText(report))
     }
 
     fun exportMultiModuleMarkdown(report: MultiModuleReport): File {
-        val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val file = File(exportsDir, "aom-multimodule-$ts.md")
-        file.writeText(LogExporter.buildMultiModuleMarkdownText(report))
+        return writeAtomicExport("aom-multimodule", "md", LogExporter.buildMultiModuleMarkdownText(report))
+    }
+
+    private fun writeAtomicExport(prefix: String, ext: String, content: String): File {
+        val ts = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date())
+        val target = File(exportsDir, "$prefix-$ts.$ext")
+        val tmp = File(exportsDir, "$prefix-$ts.$ext.tmp")
+        try {
+            tmp.writeText(content)
+            if (!tmp.renameTo(target)) {
+                target.writeText(content)
+            }
+        } finally {
+            if (tmp.exists()) {
+                runCatching { tmp.delete() }
+            }
+        }
         pruneOldExports(keepLatest = 5)
-        return file
+        return target
     }
 
     private fun sanitizeId(raw: String): String {

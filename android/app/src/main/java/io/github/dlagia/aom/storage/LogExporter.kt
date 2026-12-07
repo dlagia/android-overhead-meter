@@ -314,7 +314,8 @@ object LogExporter {
 
     /**
      * Streams a complete ZIP diagnostics bundle directly into the destination OutputStream
-     * without closing the caller's stream (caller owns stream lifecycle via `use {}`).
+     * while deterministically closing ZipOutputStream (releasing its native zlib Deflater)
+     * without closing the caller's underlying stream (caller owns stream lifecycle via `use {}`).
      */
     fun writeFullZipBundle(
         output: OutputStream,
@@ -323,30 +324,37 @@ object LogExporter {
         multiModule: MultiModuleReport?,
         rootAuditLog: String?
     ) {
-        val zos = ZipOutputStream(output)
-        fun addTextEntry(name: String, text: String) {
-            zos.putNextEntry(ZipEntry(name))
-            zos.write(text.toByteArray(StandardCharsets.UTF_8))
-            zos.closeEntry()
+        val nonClosing = object : OutputStream() {
+            override fun write(b: Int) = output.write(b)
+            override fun write(b: ByteArray, off: Int, len: Int) = output.write(b, off, len)
+            override fun flush() = output.flush()
+            override fun close() = output.flush()
         }
+        ZipOutputStream(nonClosing).use { zos ->
+            fun addTextEntry(name: String, text: String) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(text.toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+            }
 
-        addTextEntry("all_snapshots.json", buildAllSnapshotsJson(snapshots))
-        addTextEntry("metrics_summary.csv", buildMetricsCsv(snapshots))
-        addTextEntry(
-            "diagnostic_report.log",
-            buildDiagnosticLog(snapshots, comparison, multiModule, rootAuditLog)
-        )
-        if (comparison != null) {
-            addTextEntry("ab_comparison_report.md", buildComparisonMarkdownText(comparison))
+            addTextEntry("all_snapshots.json", buildAllSnapshotsJson(snapshots))
+            addTextEntry("metrics_summary.csv", buildMetricsCsv(snapshots))
+            addTextEntry(
+                "diagnostic_report.log",
+                buildDiagnosticLog(snapshots, comparison, multiModule, rootAuditLog)
+            )
+            if (comparison != null) {
+                addTextEntry("ab_comparison_report.md", buildComparisonMarkdownText(comparison))
+            }
+            if (multiModule != null) {
+                addTextEntry("multimodule_interaction_report.md", buildMultiModuleMarkdownText(multiModule))
+            }
+            if (!rootAuditLog.isNullOrBlank()) {
+                addTextEntry("system_audit.txt", rootAuditLog)
+            }
+            zos.finish()
+            zos.flush()
         }
-        if (multiModule != null) {
-            addTextEntry("multimodule_interaction_report.md", buildMultiModuleMarkdownText(multiModule))
-        }
-        if (!rootAuditLog.isNullOrBlank()) {
-            addTextEntry("system_audit.txt", rootAuditLog)
-        }
-        zos.finish()
-        zos.flush()
     }
 
     internal fun escapeCsv(raw: String): String {

@@ -167,22 +167,24 @@ object NativeProbe {
         return StatsEngine.computeStats(samples)
     }
 
+    private fun finiteOrZero(v: Double): Double = if (v.isFinite()) v else 0.0
+
     private fun parseStats(obj: JSONObject?): SampleStats {
         if (obj == null) return SampleStats()
         return SampleStats(
-            count = obj.optInt("count", 0),
-            min = obj.optDouble("min", 0.0),
-            p25 = obj.optDouble("p25", 0.0),
-            median = obj.optDouble("median", 0.0),
-            p75 = obj.optDouble("p75", 0.0),
-            p95 = obj.optDouble("p95", 0.0),
-            p99 = obj.optDouble("p99", 0.0),
-            max = obj.optDouble("max", 0.0),
-            mean = obj.optDouble("mean", 0.0),
-            iqr = obj.optDouble("iqr", 0.0),
-            mad = obj.optDouble("mad", 0.0),
-            robustSigma = obj.optDouble("robust_sigma", 0.0),
-            robustCvPct = obj.optDouble("robust_cv_pct", 0.0)
+            count = obj.optInt("count", 0).coerceAtLeast(0),
+            min = finiteOrZero(obj.optDouble("min", 0.0)),
+            p25 = finiteOrZero(obj.optDouble("p25", 0.0)),
+            median = finiteOrZero(obj.optDouble("median", 0.0)),
+            p75 = finiteOrZero(obj.optDouble("p75", 0.0)),
+            p95 = finiteOrZero(obj.optDouble("p95", 0.0)),
+            p99 = finiteOrZero(obj.optDouble("p99", 0.0)),
+            max = finiteOrZero(obj.optDouble("max", 0.0)),
+            mean = finiteOrZero(obj.optDouble("mean", 0.0)),
+            iqr = finiteOrZero(obj.optDouble("iqr", 0.0)),
+            mad = finiteOrZero(obj.optDouble("mad", 0.0)),
+            robustSigma = finiteOrZero(obj.optDouble("robust_sigma", 0.0)),
+            robustCvPct = finiteOrZero(obj.optDouble("robust_cv_pct", 0.0))
         )
     }
 
@@ -216,13 +218,13 @@ object NativeProbe {
             rawSysGetpidNs = parseStats(root.optJSONObject("raw_sys_getpid_ns")),
             libcFaccessatNs = parseStats(root.optJSONObject("libc_faccessat_ns")),
             rawSysFaccessatNs = parseStats(root.optJSONObject("raw_sys_faccessat_ns")),
-            getpidWrapperRatio = root.optDouble("getpid_wrapper_ratio", 0.0),
-            faccessatWrapperRatio = root.optDouble("faccessat_wrapper_ratio", 0.0),
+            getpidWrapperRatio = finiteOrZero(root.optDouble("getpid_wrapper_ratio", 0.0)),
+            faccessatWrapperRatio = finiteOrZero(root.optDouble("faccessat_wrapper_ratio", 0.0)),
             rusageUserUs = root.optLong("rusage_user_us", 0L),
             rusageSysUs = root.optLong("rusage_sys_us", 0L),
             rusageNvcsw = root.optLong("rusage_nvcsw", 0L),
             rusageNivcsw = root.optLong("rusage_nivcsw", 0L),
-            kernelCpuRatio = root.optDouble("kernel_cpu_ratio", 0.0),
+            kernelCpuRatio = finiteOrZero(root.optDouble("kernel_cpu_ratio", 0.0)),
             totalVmas = maps?.optLong("total_vmas", 0L) ?: 0L,
             sharedLibVmas = maps?.optLong("shared_lib_vmas", 0L) ?: 0L,
             anonRwxVmas = maps?.optLong("anon_rwx_vmas", 0L) ?: 0L,

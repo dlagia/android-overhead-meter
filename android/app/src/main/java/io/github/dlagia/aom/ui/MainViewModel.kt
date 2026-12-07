@@ -222,49 +222,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteSnapshot(id: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            store.delete(id)
-            val all = store.loadAll()
-            _uiState.update { state ->
-                val nextTarget = if (state.compareTargetId == id) all.firstOrNull()?.id else state.compareTargetId
-                val nextBaseline = if (state.compareBaselineId == id) {
-                    all.lastOrNull { it.id != nextTarget }?.id ?: all.firstOrNull()?.id
-                } else {
-                    state.compareBaselineId
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    store.delete(id)
+                    store.loadAll()
                 }
-                state.copy(
-                    snapshots = all,
-                    latestSnapshot = if (state.latestSnapshot?.id == id) all.firstOrNull() else state.latestSnapshot,
-                    compareBaselineId = nextBaseline,
-                    compareTargetId = nextTarget,
-                    multiBaselineId = if (state.multiBaselineId == id) null else state.multiBaselineId,
-                    multiSingleIds = state.multiSingleIds - id,
-                    multiCombinedId = if (state.multiCombinedId == id) null else state.multiCombinedId
-                )
+            }
+            result.onSuccess { all ->
+                _uiState.update { state ->
+                    val nextTarget = if (state.compareTargetId == id) all.firstOrNull()?.id else state.compareTargetId
+                    val nextBaseline = if (state.compareBaselineId == id) {
+                        all.lastOrNull { it.id != nextTarget }?.id ?: all.firstOrNull()?.id
+                    } else {
+                        state.compareBaselineId
+                    }
+                    state.copy(
+                        snapshots = all,
+                        latestSnapshot = if (state.latestSnapshot?.id == id) all.firstOrNull() else state.latestSnapshot,
+                        compareBaselineId = nextBaseline,
+                        compareTargetId = nextTarget,
+                        multiBaselineId = if (state.multiBaselineId == id) null else state.multiBaselineId,
+                        multiSingleIds = state.multiSingleIds - id,
+                        multiCombinedId = if (state.multiCombinedId == id) null else state.multiCombinedId
+                    )
+                }
+            }.onFailure { e ->
+                reportUiError("Failed to delete snapshot: ${e.message ?: "storage error"}")
             }
         }
     }
 
     fun exportSnapshotJson(snapshot: BenchmarkSnapshot, onReady: (File) -> Unit) {
         viewModelScope.launch {
-            val file = withContext(Dispatchers.IO) { store.exportSnapshotJson(snapshot) }
-            onReady(file)
+            val result = withContext(Dispatchers.IO) { runCatching { store.exportSnapshotJson(snapshot) } }
+            result.onSuccess(onReady)
+                .onFailure { e -> reportUiError("Failed to prepare JSON export: ${e.message ?: "storage error"}") }
         }
     }
 
     fun exportComparisonReport(onReady: (File) -> Unit) {
         val report = _uiState.value.comparisonReport ?: return
         viewModelScope.launch {
-            val file = withContext(Dispatchers.IO) { store.exportComparisonMarkdown(report) }
-            onReady(file)
+            val result = withContext(Dispatchers.IO) { runCatching { store.exportComparisonMarkdown(report) } }
+            result.onSuccess(onReady)
+                .onFailure { e -> reportUiError("Failed to prepare A/B report: ${e.message ?: "storage error"}") }
         }
     }
 
     fun exportMultiModuleReport(onReady: (File) -> Unit) {
         val report = _uiState.value.multiModuleReport ?: return
         viewModelScope.launch {
-            val file = withContext(Dispatchers.IO) { store.exportMultiModuleMarkdown(report) }
-            onReady(file)
+            val result = withContext(Dispatchers.IO) { runCatching { store.exportMultiModuleMarkdown(report) } }
+            result.onSuccess(onReady)
+                .onFailure { e -> reportUiError("Failed to prepare multi-module report: ${e.message ?: "storage error"}") }
         }
     }
 
@@ -360,15 +371,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun reloadSnapshots() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val all = store.loadAll()
-            _uiState.update {
-                it.copy(
-                    snapshots = all,
-                    latestSnapshot = all.firstOrNull(),
-                    compareBaselineId = all.getOrNull(1)?.id ?: all.firstOrNull()?.id,
-                    compareTargetId = all.firstOrNull()?.id
-                )
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { store.loadAll() } }
+            result.onSuccess { all ->
+                _uiState.update {
+                    it.copy(
+                        snapshots = all,
+                        latestSnapshot = all.firstOrNull(),
+                        compareBaselineId = all.getOrNull(1)?.id ?: all.firstOrNull()?.id,
+                        compareTargetId = all.firstOrNull()?.id
+                    )
+                }
+            }.onFailure { e ->
+                reportUiError("Failed to load saved snapshots: ${e.message ?: "storage error"}")
             }
         }
     }

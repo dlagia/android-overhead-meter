@@ -32,6 +32,13 @@ class InputSanitizerTest {
                 "io.github.dlagia.aom"
             )
         )
+        assertNull(
+            BenchmarkRunner.validateColdStartTarget(
+                "com.android.settings/.SubSettings\$Inner",
+                "io.github.dlagia.aom"
+            )
+        )
+        assertFalse(SafeSuExecutor.isValidComponent("com.android.settings/'bad'"))
         assertNotNull(
             BenchmarkRunner.validateColdStartTarget(
                 "io.github.dlagia.aom/.ui.MainActivity",

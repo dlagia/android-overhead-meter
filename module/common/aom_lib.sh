@@ -23,7 +23,7 @@ aom_read_state() {
     if [ ! -f "$AOM_STATE" ]; then
         return
     fi
-    while IFS='=' read -r k v; do
+    while IFS='=' read -r k v || [ -n "$k" ]; do
         case "$k" in
             POST_FS_MS) POST_FS_MS=$(aom_sanitize_num_or_null "$v") ;;
             SERVICE_MS) SERVICE_MS=$(aom_sanitize_num_or_null "$v") ;;
@@ -45,7 +45,7 @@ SERVICE_MS=$s_ms
 BOOT_COMPLETED_MS=$b_ms
 EOF
     chmod 0644 "$tmp_state"
-    mv -f "$tmp_state" "$AOM_STATE"
+    mv -f "$tmp_state" "$AOM_STATE" || rm -f "$tmp_state"
 }
 
 aom_uptime_ms() {
@@ -297,5 +297,5 @@ aom_write_snapshot_json() {
 }
 EOF
     chmod 0644 "$tmp_file"
-    mv -f "$tmp_file" "$AOM_JSON"
+    mv -f "$tmp_file" "$AOM_JSON" || rm -f "$tmp_file"
 }

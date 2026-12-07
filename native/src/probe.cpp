@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -239,13 +240,15 @@ uint64_t scan_directory_getdents64(const char* dir_path, bool& ok_out) {
             break;
         }
         long bpos = 0;
-        while (bpos < nread) {
+        const long kMinDirentHeader = static_cast<long>(offsetof(LinuxDirent64, d_name));
+        while (bpos + kMinDirentHeader <= nread) {
             const auto* d = reinterpret_cast<const LinuxDirent64*>(buf + bpos);
-            if (d->d_reclen == 0) {
+            const long reclen = static_cast<long>(d->d_reclen);
+            if (reclen < kMinDirentHeader || bpos + reclen > nread) {
                 return entries;
             }
             ++entries;
-            bpos += static_cast<long>(d->d_reclen);
+            bpos += reclen;
         }
     }
     ok_out = true;

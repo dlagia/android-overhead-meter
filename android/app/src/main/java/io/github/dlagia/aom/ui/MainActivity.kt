@@ -155,6 +155,8 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             context.startActivity(intent)
+        }.onFailure { e ->
+            vm.reportUiError("Unable to open link: ${e.message ?: "no browser installed"}")
         }
     }
 
