@@ -46,6 +46,22 @@ data class UnitGuideItem(
     val meaning: String
 )
 
+enum class GlossaryCategory(val title: String) {
+    STATS("Units & Statistics"),
+    MEMORY_CPU("Memory, Process & Stability"),
+    KERNEL_VFS("Kernel, VFS & Hooking"),
+    ROOT_MOUNT("Root, Mount & SuSFS")
+}
+
+data class GlossaryItem(
+    val id: String,
+    val term: String,
+    val aliases: String,
+    val category: GlossaryCategory,
+    val plainMeaning: String,
+    val impact: String
+)
+
 enum class MetricCategory(val title: String) {
     VFS("VFS & SuSFS Path/Mount"),
     PROCFS("Procfs Filtering"),
@@ -640,16 +656,28 @@ object MetricCatalog {
             meaning = "Positive (+) means Target B is slower/heavier (overhead). Negative (-) means Target B is faster/lighter."
         ),
         UnitGuideItem(
+            symbol = "P25 / P75 / P99 / MAD",
+            name = "Spread & Tail Latency",
+            scale = "Median (P50) | P99 = worst 1% | MAD = typical spread",
+            meaning = "P25–P75 is the middle 50% of samples; P99 catches rare spikes; MAD measures jitter without being skewed by outliers."
+        ),
+        UnitGuideItem(
             symbol = "CV% & SNR",
             name = "Stability & Confidence",
             scale = "CV < 5% stable | SNR >= 2.0 real",
             meaning = "CV% shows sample jitter (lower = cleaner). SIGNIFICANT means SNR >= 2.0 and |Delta%| >= 3%; NOISE means ignore."
         ),
         UnitGuideItem(
-            symbol = "csw / VMAs",
-            name = "Contention & Maps",
+            symbol = "csw",
+            name = "Involuntary Context Switches",
             scale = "Idle < 100 csw | Busy >= 200 csw",
-            meaning = "csw counts forced CPU interruptions during a run. High csw means background apps competed with the probe — re-run idle."
+            meaning = "Counts forced CPU interruptions during a run. High csw means background tasks competed with the probe — re-run idle."
+        ),
+        UnitGuideItem(
+            symbol = "VMAs",
+            name = "Virtual Memory Areas",
+            scale = "Mapped memory regions in /proc/self/maps",
+            meaning = "Count of libraries, heaps, and hook trampolines mapped into this app. Rises when Zygisk or LSPosed injects extra .so modules."
         ),
         UnitGuideItem(
             symbol = "RunQ",
@@ -658,6 +686,319 @@ object MetricCatalog {
             meaning = "Counts only actively runnable threads across online cores, excluding vendor D-state kernel threads that inflate 1m loadavg on MediaTek/Exynos/Unisoc kernels."
         )
     )
+
+    val quickReadSteps: List<Pair<String, String>> = listOf(
+        "1. Check Run Quality first" to "Aim for CLEAN (80–100/100) on both Baseline A and Target B. If NOISY, let the phone cool/idle and re-run.",
+        "2. Read A/B Delta % + SIGNIFICANT" to "Positive (+) means slower/heavier; negative (-) means faster/lighter. Trust SIGNIFICANT deltas and ignore NOISE.",
+        "3. Follow Bottleneck Diagnosis" to "Check the Automated Bottleneck Diagnosis card and any HIGH metrics to pinpoint whether VFS/SuSFS, Zygisk, LSPosed, or mounts caused the slowdown."
+    )
+
+    val glossary: List<GlossaryItem> = listOf(
+        // Units & Statistics
+        GlossaryItem(
+            id = "time_units",
+            term = "ns / us / ms",
+            aliases = "nanosecond microsecond millisecond time units",
+            category = GlossaryCategory.STATS,
+            plainMeaning = "Time units for latency: 1,000 ns = 1 us, 1,000 us = 1 ms, 1,000 ms = 1 second.",
+            impact = "Lower is faster. Large ns values like 150,000 ns are still only 0.15 ms."
+        ),
+        GlossaryItem(
+            id = "percentiles",
+            term = "Median, P25, P75, P99",
+            aliases = "p50 quantile percentile tail latency",
+            category = GlossaryCategory.STATS,
+            plainMeaning = "Percentiles of repeated probe samples. Median (P50) is the middle run; P25–P75 is the typical middle half; P99 is the slowest 1%.",
+            impact = "AOM compares Medians so one random background hiccup does not corrupt A/B results. High P99 flags stutter/spikes."
+        ),
+        GlossaryItem(
+            id = "iqr_mad",
+            term = "IQR & MAD",
+            aliases = "interquartile range median absolute deviation sigma",
+            category = GlossaryCategory.STATS,
+            plainMeaning = "Outlier-resistant measures of how scattered samples are. IQR = P75 - P25; MAD is the median distance from the median.",
+            impact = "Lower means steadier timing. AOM uses 1.4826 x MAD to compute robust jitter (CV%) and SNR."
+        ),
+        GlossaryItem(
+            id = "cv_pct",
+            term = "CV%",
+            aliases = "robust coefficient of variation jitter stability",
+            category = GlossaryCategory.STATS,
+            plainMeaning = "Percentage timing jitter relative to the median (1.4826 x MAD / median x 100%).",
+            impact = "Below 5% is very steady; >= 12% triggers a Run Quality deduction; >= 25% means background noise or frequency swings."
+        ),
+        GlossaryItem(
+            id = "snr",
+            term = "SNR",
+            aliases = "signal to noise ratio confidence",
+            category = GlossaryCategory.STATS,
+            plainMeaning = "Ratio of the A/B median gap to the combined measurement noise of Baseline A and Target B.",
+            impact = "SNR >= 2.0 (with |Delta%| >= 3%) means the difference is real, not random variance."
+        ),
+        GlossaryItem(
+            id = "significance",
+            term = "SIGNIFICANT / MARGINAL / NOISE",
+            aliases = "statistical significance verdict",
+            category = GlossaryCategory.STATS,
+            plainMeaning = "Tells whether an A/B change is statistically real (SIGNIFICANT), borderline (MARGINAL), or indistinguishable from jitter (NOISE).",
+            impact = "Ignore NOISE deltas even if the raw percentage looks non-zero; only act on SIGNIFICANT shifts."
+        ),
+        GlossaryItem(
+            id = "severity",
+            term = "NORMAL / ELEVATED / HIGH",
+            aliases = "overhead severity range check band",
+            category = GlossaryCategory.STATS,
+            plainMeaning = "Classifies how heavy an A/B overhead increase is compared to expected empirical bands for Android root stacks.",
+            impact = "NORMAL (< +12% composite) is healthy; ELEVATED (+12–25%) is noticeable; HIGH (> +25%) warrants investigating specific modules."
+        ),
+        GlossaryItem(
+            id = "composite_overhead",
+            term = "Weighted Composite Overhead",
+            aliases = "composite index overall score",
+            category = GlossaryCategory.STATS,
+            plainMeaning = "Single weighted average Delta % across core VFS, procfs, hook, memory, and CPU metrics (positive overhead weighted higher).",
+            impact = "Summarizes total stack cost at a glance, but always check individual HIGH metrics so one bottleneck is not averaged away."
+        ),
+        GlossaryItem(
+            id = "multi_module_interaction",
+            term = "ADDITIVE / SUPER-LINEAR / SUB-LINEAR",
+            aliases = "interaction overhead multi-mod contention amortized",
+            category = GlossaryCategory.STATS,
+            plainMeaning = "Compares Combined module cost against the sum of each module measured alone (Delta_combined - sum(Delta_single_i)).",
+            impact = "SUPER-LINEAR means modules clash (chained hooks or stacked mounts); ADDITIVE means costs sum cleanly; SUB-LINEAR means shared base cost is paid once."
+        ),
+        // Memory, Process & Stability
+        GlossaryItem(
+            id = "pss",
+            term = "PSS",
+            aliases = "proportional set size ram memory rss smaps_rollup",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Proportional Set Size: a process's private RAM plus its fair share of shared libraries (divided by how many processes share them).",
+            impact = "More accurate than RSS for measuring real RAM overhead added by Zygisk and LSPosed across apps."
+        ),
+        GlossaryItem(
+            id = "vma",
+            term = "VMA",
+            aliases = "virtual memory area maps regions",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "A contiguous virtual memory region listed in /proc/self/maps (executable code, shared .so libraries, heap, or hook trampolines).",
+            impact = "Extra injected libraries increase VMA count and slow down /proc/self/maps reads."
+        ),
+        GlossaryItem(
+            id = "kernel_slab",
+            term = "Kernel Slab",
+            aliases = "slab sreclaimable sunreclaim dentry inode meminfo",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Kernel-internal RAM cache for objects like directory entries (dentry), inodes, mounts, and root/SuSFS rule tables.",
+            impact = "SReclaimable can be freed under memory pressure; SUnreclaim stays pinned. Large jumps signal heavy mounts or kernel allocations."
+        ),
+        GlossaryItem(
+            id = "fd",
+            term = "FD",
+            aliases = "file descriptor leak openFds",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "File Descriptor: an OS handle pointing to an open file, directory, or socket (shown as FD=before->after).",
+            impact = "AOM uses RAII wrappers for 0 native FD leaks. FD growth > +12 triggers a Run Quality deduction to catch leaks."
+        ),
+        GlossaryItem(
+            id = "zygote",
+            term = "Zygote",
+            aliases = "zygote64 zygote fork app template",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Android's parent template process that preloads core libraries and forks every app process on launch.",
+            impact = "Zygisk and LSPosed load here first, so Zygote overhead propagates to every app started afterward."
+        ),
+        GlossaryItem(
+            id = "system_server",
+            term = "system_server",
+            aliases = "framework ams package manager core services",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Core Android OS process hosting ActivityManager, PackageManager, WindowManager, and other system services.",
+            impact = "Heavy LSPosed hooks inside system_server raise both system_server PSS and Binder IPC latency."
+        ),
+        GlossaryItem(
+            id = "runq",
+            term = "RunQ",
+            aliases = "runqueue runnable cpuCores active threads",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Active runnable threads waiting for or running on CPU cores (taken from the R/T field in /proc/loadavg, normalized by cpuCores).",
+            impact = "Measures real CPU contention fairly across 4–10+ core SoCs without false alarms from vendor D-state threads."
+        ),
+        GlossaryItem(
+            id = "load1m_dstate",
+            term = "Load1m & D-State",
+            aliases = "loadavg uninterruptible sleep mediatek exynos unisoc",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Linux 1-minute load average counts both runnable (R) and uninterruptible sleep (D-state) kernel threads.",
+            impact = "Many MediaTek, Exynos, and Unisoc kernels idle at Load1m 20–30 due to vendor D-state threads; AOM scores RunQ instead so these devices are not penalized."
+        ),
+        GlossaryItem(
+            id = "csw",
+            term = "csw",
+            aliases = "involuntary context switches preemption ru_nivcsw",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Number of times the Linux scheduler forcibly paused AOM's probe thread to run another task.",
+            impact = "Keep < 100 (ideally < 50). High csw (>= 200) means background apps competed with the run — re-run idle."
+        ),
+        GlossaryItem(
+            id = "stime_pct",
+            term = "stime%",
+            aliases = "kernel cpu ratio getrusage ru_stime",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Percentage of probe CPU time spent inside Linux kernel space rather than app user space.",
+            impact = "Naturally high (~85–96%) during syscall-heavy VFS probes; compare A/B shift to spot extra kernel-hook CPU work."
+        ),
+        GlossaryItem(
+            id = "cpu_governor",
+            term = "CPU Governor",
+            aliases = "gov schedutil walt powersave scaling_governor dvfs",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Kernel policy controlling how quickly CPU frequency scales up or down (e.g., schedutil, walt, powersave).",
+            impact = "Keep the same governor for A and B. Frequency-capped powersave mode inflates latency and deducts -15 Run Quality points."
+        ),
+        GlossaryItem(
+            id = "cold_start",
+            term = "Cold-Start",
+            aliases = "cold_start_ms am start -W force-stop launch time",
+            category = GlossaryCategory.MEMORY_CPU,
+            plainMeaning = "Time to launch an app from a completely stopped state (am force-stop + am start -W, median of 3 launches in ROOT FULL mode).",
+            impact = "Captures real user-felt launch delay across Zygote fork, Zygisk, LSPosed hooks, and VFS lookups."
+        ),
+        // Kernel, VFS & Hooking
+        GlossaryItem(
+            id = "vfs",
+            term = "VFS (stat / openat / getdents64)",
+            aliases = "virtual file system inode lookup directory scan",
+            category = GlossaryCategory.KERNEL_VFS,
+            plainMeaning = "Linux Virtual File System layer handling file metadata checks (stat), opening files (openat), and scanning folders (getdents64).",
+            impact = "Direct measure of OverlayFS mount depth and SuSFS path/directory hiding overhead."
+        ),
+        GlossaryItem(
+            id = "procfs",
+            term = "procfs",
+            aliases = "/proc maps mountinfo meminfo uptime loadavg",
+            category = GlossaryCategory.KERNEL_VFS,
+            plainMeaning = "Virtual /proc filesystem exposing live kernel and process metadata (memory maps, mount table, RAM, CPU load).",
+            impact = "Reading /proc/self/maps and /proc/self/mountinfo slows down when VMA counts, mount tables, or hide filters grow."
+        ),
+        GlossaryItem(
+            id = "syscall",
+            term = "Raw Syscall",
+            aliases = "system call libc bionic kernel boundary",
+            category = GlossaryCategory.KERNEL_VFS,
+            plainMeaning = "Direct request from an app into the Linux kernel bypassing userspace C library (Bionic libc) wrappers.",
+            impact = "Comparing libc vs raw syscall lets AOM isolate userspace hooks from kernel-level overhead."
+        ),
+        GlossaryItem(
+            id = "plt_inline_hook",
+            term = "PLT/GOT vs Inline Hook",
+            aliases = "faccessat ratio trampoline hooking interception",
+            category = GlossaryCategory.KERNEL_VFS,
+            plainMeaning = "Userspace hooking techniques: PLT/GOT redirects dynamic library calls; inline hooks patch function machine instructions directly.",
+            impact = "PLT/libc ratio near 1.00x means clean userspace; > 1.25x signals active userspace interception."
+        ),
+        GlossaryItem(
+            id = "art_jni",
+            term = "ART & JNI",
+            aliases = "android runtime java native interface reflection method.invoke",
+            category = GlossaryCategory.KERNEL_VFS,
+            plainMeaning = "ART executes Java/Kotlin app code; JNI is the bridge between ART and native C/C++ code.",
+            impact = "Spikes in JNI or ART reflection latency indicate active ART method-table or trampoline hooks (e.g., LSPosed/LSPlant)."
+        ),
+        GlossaryItem(
+            id = "binder_ipc",
+            term = "Binder IPC",
+            aliases = "inter-process communication ams uncached",
+            category = GlossaryCategory.KERNEL_VFS,
+            plainMeaning = "Android's core messaging channel used by apps to call services inside system_server.",
+            impact = "Uncached Binder latency rises sharply when LSPosed modules hook busy system_server APIs."
+        ),
+        GlossaryItem(
+            id = "app_uid_vs_root",
+            term = "App UID (>= 10000) vs UID 0",
+            aliases = "unprivileged uid root bypass selinux",
+            category = GlossaryCategory.KERNEL_VFS,
+            plainMeaning = "Normal Android apps run as unprivileged UID >= 10000; root shells run as UID 0.",
+            impact = "SuSFS and root-hiding filters intentionally skip UID 0, so AOM runs VFS/procfs probes from its unprivileged App UID to measure real filter cost."
+        ),
+        // Root, Mount & SuSFS
+        GlossaryItem(
+            id = "overlayfs",
+            term = "OverlayFS",
+            aliases = "overlay upper lower merged directory mount",
+            category = GlossaryCategory.ROOT_MOUNT,
+            plainMeaning = "Linux layered filesystem used by root managers to overlay module files onto read-only system partitions.",
+            impact = "Simple overlays are fast, but deep stacked overlays on hot directories raise VFS lookup and getdents64 latency."
+        ),
+        GlossaryItem(
+            id = "magic_mount",
+            term = "Magic Mount",
+            aliases = "bind mount tmpfs magisk metamodule",
+            category = GlossaryCategory.ROOT_MOUNT,
+            plainMeaning = "Bind-mounting individual module files and directories over /system via tmpfs skeletons.",
+            impact = "Creates many mount entries in mountinfo unless hidden/unmounted for target apps."
+        ),
+        GlossaryItem(
+            id = "nomount",
+            term = "NoMount",
+            aliases = "zero mount kernel vfs redirection",
+            category = GlossaryCategory.ROOT_MOUNT,
+            plainMeaning = "Kernel-level path redirection that replaces system files without adding visible OverlayFS or bind mounts.",
+            impact = "Keeps visible mounts and /proc/self/mountinfo reads lean, shifting small cost into VFS path checks."
+        ),
+        GlossaryItem(
+            id = "susfs",
+            term = "SuSFS (sus_path / sus_mount / sus_kstat / sus_maps / try_umount)",
+            aliases = "susfs4ksu ksu_susfs hide root kernel patch",
+            category = GlossaryCategory.ROOT_MOUNT,
+            plainMeaning = "Kernel patchset for KernelSU that hides root paths (sus_path), mounts (sus_mount/try_umount), file metadata (sus_kstat), and memory maps (sus_maps).",
+            impact = "Excessive sus_path or sus_maps rules increase VFS stat, getdents64, and procfs read latency for unprivileged apps."
+        ),
+        GlossaryItem(
+            id = "zygisk",
+            term = "Zygisk",
+            aliases = "rezygisk zygisknext neozygisk magisk zygote injection",
+            category = GlossaryCategory.ROOT_MOUNT,
+            plainMeaning = "Mechanism that loads native root module code inside Zygote so modules can run inside app processes.",
+            impact = "Adds baseline Zygote/App PSS and VMAs. AOM never uses Zygisk itself so it can measure Zygisk objectively."
+        ),
+        GlossaryItem(
+            id = "lsposed_lsplant",
+            term = "LSPosed / LSPlant",
+            aliases = "xposed art hook framework pine",
+            category = GlossaryCategory.ROOT_MOUNT,
+            plainMeaning = "Modern Xposed framework (LSPosed) and its ART hooking engine (LSPlant) that intercept Java/Kotlin methods.",
+            impact = "Overhead scales with how many modules hook hot framework paths in system_server and target apps."
+        ),
+        GlossaryItem(
+            id = "boot_stages",
+            term = "post-fs-data / service / boot_completed",
+            aliases = "boot phase blocking script init aom_collector",
+            category = GlossaryCategory.ROOT_MOUNT,
+            plainMeaning = "Root module boot checkpoints: post-fs-data blocks Android init, service runs asynchronously later, boot_completed fires when Android is ready.",
+            impact = "Heavy loops or serial commands in post-fs-data.sh directly stall device boot time."
+        ),
+        GlossaryItem(
+            id = "saf",
+            term = "SAF",
+            aliases = "storage access framework export permissions",
+            category = GlossaryCategory.ROOT_MOUNT,
+            plainMeaning = "Android Storage Access Framework: system file picker allowing AOM to save logs to Downloads/Documents without broad storage permissions.",
+            impact = "Zero runtime storage permissions required while keeping exports clean and user-controlled."
+        )
+    )
+
+    fun filterGlossary(query: String, category: GlossaryCategory? = null): List<GlossaryItem> {
+        val tokens = query.trim().lowercase(Locale.ROOT)
+            .split(' ', '\t', '\n', '\r')
+            .filter { it.isNotEmpty() }
+        return glossary.filter { item ->
+            if (category != null && item.category != category) return@filter false
+            if (tokens.isEmpty()) return@filter true
+            val haystack = "${item.term} ${item.aliases} ${item.plainMeaning} ${item.impact}".lowercase(Locale.ROOT)
+            tokens.all { token -> haystack.contains(token) }
+        }
+    }
 
     val qualityGradeGuide: List<Pair<String, String>> = listOf(
         "80–100 (CLEAN)" to "Cool, low-jitter, uncontended capture — valid for strict A/B comparisons and public reports.",

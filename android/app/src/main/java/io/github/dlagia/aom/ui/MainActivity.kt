@@ -26,12 +26,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -58,6 +60,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,6 +74,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.dlagia.aom.BuildConfig
 import io.github.dlagia.aom.math.StatsEngine
 import io.github.dlagia.aom.model.BenchmarkSnapshot
+import io.github.dlagia.aom.model.GlossaryCategory
 import io.github.dlagia.aom.model.MetricCatalog
 import io.github.dlagia.aom.model.MetricCategory
 import io.github.dlagia.aom.model.MetricMeasurement
@@ -991,9 +995,173 @@ private fun MultiModuleTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReferenceTab(onOpenUrl: (String) -> Unit) {
+    var glossaryQuery by rememberSaveable { mutableStateOf("") }
+    var selectedCategoryName by rememberSaveable { mutableStateOf<String?>(null) }
+    var glossaryExpanded by rememberSaveable { mutableStateOf(false) }
+
+    val selectedCategory = GlossaryCategory.entries.find { it.name == selectedCategoryName }
+    val filteredGlossary = remember(glossaryQuery, selectedCategory) {
+        MetricCatalog.filterGlossary(glossaryQuery, selectedCategory)
+    }
+    val showGlossaryItems = glossaryExpanded || glossaryQuery.isNotBlank() || selectedCategory != null
+
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        "30-Second Reading Guide (TL;DR)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    MetricCatalog.quickReadSteps.forEach { (stepTitle, stepBody) ->
+                        Text(stepTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text(stepBody, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (showGlossaryItems) {
+                                    glossaryExpanded = false
+                                    glossaryQuery = ""
+                                    selectedCategoryName = null
+                                } else {
+                                    glossaryExpanded = true
+                                }
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Technical Glossary (${MetricCatalog.glossary.size} terms)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                if (showGlossaryItems) {
+                                    "Showing ${filteredGlossary.size} of ${MetricCatalog.glossary.size} terms. Tap header to collapse."
+                                } else {
+                                    "Plain-English meanings for PSS, VMA, MAD, SNR, RunQ, D-state, SuSFS, OverlayFS, NoMount, PLT, SAF, and more. Search or pick a topic."
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showGlossaryItems) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = if (showGlossaryItems) "Collapse glossary" else "Expand glossary"
+                        )
+                    }
+                    OutlinedTextField(
+                        value = glossaryQuery,
+                        onValueChange = { if (it.length <= 64) glossaryQuery = it },
+                        label = { Text("Search term (e.g., PSS, MAD, SuSFS, RunQ, FD)") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (glossaryQuery.isNotEmpty()) {
+                                IconButton(onClick = { glossaryQuery = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = selectedCategory == null && showGlossaryItems,
+                            onClick = {
+                                selectedCategoryName = null
+                                glossaryExpanded = true
+                            },
+                            label = { Text("All (${MetricCatalog.glossary.size})") }
+                        )
+                        GlossaryCategory.entries.forEach { cat ->
+                            FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = {
+                                    if (selectedCategory == cat) {
+                                        selectedCategoryName = null
+                                    } else {
+                                        selectedCategoryName = cat.name
+                                        glossaryExpanded = true
+                                    }
+                                },
+                                label = { Text(cat.title) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        if (showGlossaryItems) {
+            if (filteredGlossary.isEmpty()) {
+                item(key = "glossary_empty") {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            val scopeSuffix = selectedCategory?.let { " in ${it.title}" } ?: ""
+                            Text(
+                                "No glossary terms match \"${glossaryQuery.trim()}\"$scopeSuffix.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                glossaryQuery = ""
+                                selectedCategoryName = null
+                            }) {
+                                Text("Reset")
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(filteredGlossary, key = { "glossary_${it.id}" }) { entry ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    entry.term,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    entry.category.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(entry.plainMeaning, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Why it matters: ${entry.impact}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {

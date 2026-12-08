@@ -26,7 +26,7 @@ Measures and isolates real-world latency, memory, VFS, procfs, boot, and CPU ove
 |       Kernel Slab, Zygote PSS, system_server PSS, module/SuSFS audit,  |
 |       App Cold-Start (`am start -W`)                                   |
 |     - Statistical A/B Engine: Median/MAD/SNR, Run Quality Verdict,     |
-|       Units & Plain-English Guide, Mount Mode / NoMount Detection,     |
+|       30-Second Guide & Searchable Glossary, Mount Mode / NoMount,     |
 |       Automated Bottleneck Diagnosis, Multi-Module Interaction,        |
 |       Live Stability Pre-Check, Direct Storage Log Export              |
 |       (.zip / .log / .csv / .json / .md via SAF — zero storage perms)  |
@@ -42,7 +42,13 @@ Measures and isolates real-world latency, memory, VFS, procfs, boot, and CPU ove
 
 ---
 
-## Run Modes, Cold-Start & Quick FAQ
+## Run Modes, 30-Second Reading Guide & Quick FAQ
+
+### How to Read Results in 30 Seconds
+1. **Check Run Quality first:** Aim for **`CLEAN` (`80–100/100`)** on both Baseline A and Target B.
+2. **Focus on A/B `Delta %` + `SIGNIFICANT`:** Positive (`+`) = slower/heavier; negative (`-`) = faster/lighter. Ignore `NOISE`.
+3. **Check Automated Bottleneck Diagnosis:** Follow `HIGH` / `ELEVATED` findings to isolate VFS/SuSFS, Zygisk, LSPosed, or mount overhead.
+> Unfamiliar with `PSS`, `VMA`, `MAD`, `SNR`, `RunQ`, `D-state`, `OverlayFS`, `NoMount`, `PLT/GOT`, or `SAF`? See the full [Technical Glossary (docs/GLOSSARY.md)](docs/GLOSSARY.md) or search directly inside the app's **Guide** tab.
 
 ### Which Run Mode Should I Use?
 | Mode | Root (`su`) | Opens Another App? | Best For |
@@ -106,6 +112,7 @@ Every capture starts at **100 points** (clamped `0–100`) and applies determini
 
 | Document | Contents |
 |---|---|
+| [docs/GLOSSARY.md](docs/GLOSSARY.md) | 30-second reading guide and plain-English glossary for all AOM terms (`PSS`, `VMA`, `MAD`, `SNR`, `RunQ`, `D-state`, `OverlayFS`, `NoMount`, `SuSFS`, `PLT/GOT`, `SAF`, etc.). |
 | [docs/INSTALL_AND_UNINSTALL.md](docs/INSTALL_AND_UNINSTALL.md) | Detailed step-by-step Non-Root & Root installation, SHA-256 verification, direct storage log export, and zero-leftover clean uninstall verification. |
 | [docs/METHODOLOGY.md](docs/METHODOLOGY.md) | Exact statistical formulas (Hyndman-Fan Type-7 quantiles, MAD, SNR noise-floor, multi-module interaction, composite weights, automated bottleneck attribution). |
 | [docs/REFERENCE_RANGES.md](docs/REFERENCE_RANGES.md) | Detailed normal vs elevated vs high overhead bands per metric and per root/hook/SuSFS layer, plus root-cause remediation tips. |
