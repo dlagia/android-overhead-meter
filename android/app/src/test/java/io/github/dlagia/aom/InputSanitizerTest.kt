@@ -99,4 +99,21 @@ class InputSanitizerTest {
         }
         assertTrue("Reader threads leaked after interrupt: $lingeringReaders", lingeringReaders.isEmpty())
     }
+
+    @Test
+    fun fdGrowthCheckIgnoresTransientProcessChurnAndFlagsRealLeaks() {
+        val tol = BenchmarkRunner.NATIVE_PROBE_FD_TRANSIENT_TOLERANCE
+        // Invalid counts (-1) or shrinking counts must never warn
+        assertFalse(BenchmarkRunner.isFdGrowthSuspicious(-1, 200, tol))
+        assertFalse(BenchmarkRunner.isFdGrowthSuspicious(160, -1, tol))
+        assertFalse(BenchmarkRunner.isFdGrowthSuspicious(165, 126, tol))
+        // Transient UI/RenderThread churn (+3, +8) within tolerance must not false-positive
+        assertFalse(BenchmarkRunner.isFdGrowthSuspicious(160, 163, tol))
+        assertFalse(BenchmarkRunner.isFdGrowthSuspicious(160, 160 + tol, tol))
+        // Real FD leak beyond tolerance must still be flagged
+        assertTrue(BenchmarkRunner.isFdGrowthSuspicious(160, 160 + tol + 1, tol))
+        assertTrue(BenchmarkRunner.isFdGrowthSuspicious(160, 250, tol))
+        // Overflow safety
+        assertFalse(BenchmarkRunner.isFdGrowthSuspicious(Int.MAX_VALUE, Int.MAX_VALUE, tol))
+    }
 }

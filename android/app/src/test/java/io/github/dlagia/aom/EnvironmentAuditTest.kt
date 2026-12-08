@@ -223,4 +223,24 @@ class EnvironmentAuditTest {
         assertEquals("schedutil", parsed.cpuGovernor)
         assertEquals(40.829, parsed.cpuTempC!!, 1e-6)
     }
+
+    @Test
+    fun isPermissionDeniedErrorDetectsSelinuxAndPosixDenialsOnly() {
+        assertTrue(EnvironmentAudit.isPermissionDeniedError(SecurityException("denied")))
+        assertTrue(
+            EnvironmentAudit.isPermissionDeniedError(
+                java.io.FileNotFoundException("/sys/class/thermal/thermal_zone0/type: open failed: EACCES (Permission denied)")
+            )
+        )
+        assertTrue(
+            EnvironmentAudit.isPermissionDeniedError(
+                RuntimeException("wrapper", java.io.IOException("Operation not permitted (EPERM)"))
+            )
+        )
+        assertFalse(
+            EnvironmentAudit.isPermissionDeniedError(
+                java.io.FileNotFoundException("/sys/class/thermal/thermal_zone0/type: open failed: ENOENT (No such file or directory)")
+            )
+        )
+    }
 }

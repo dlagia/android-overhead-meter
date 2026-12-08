@@ -94,19 +94,39 @@ object EnvironmentAudit {
     fun readLoadAvg1m(): Double? = readLoadAvg()?.load1m
 
     fun readCpuGovernor(useRoot: Boolean): String? {
-        val unpriv = runCatching {
+        if (useRoot) {
+            val res = SafeSuExecutor.runSu(
+                "cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null",
+                2500L
+            )
+            if (res.ok) return res.stdout.trim().takeIf { it.isNotBlank() }
+        }
+        return runCatching {
             File("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").readText().trim()
         }.getOrNull()?.takeIf { it.isNotBlank() }
-        if (unpriv != null) return unpriv
-        if (!useRoot) return null
-        val res = SafeSuExecutor.runSu(
-            "cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null",
-            2500L
-        )
-        return if (res.ok) res.stdout.trim().takeIf { it.isNotBlank() } else null
     }
 
     private const val THERMAL_ZONE_SCAN_LIMIT = 80
+    private const val THERMAL_EACCES_ABORT_THRESHOLD = 2
+
+    internal fun isPermissionDeniedError(err: Throwable): Boolean {
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is SecurityException) return true
+            val msg = cur.message.orEmpty()
+            if (msg.contains("EACCES", ignoreCase = true) ||
+                msg.contains("EPERM", ignoreCase = true) ||
+                msg.contains("Permission denied", ignoreCase = true) ||
+                msg.contains("Operation not permitted", ignoreCase = true)
+            ) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
 
     private fun isCpuThermalType(typeLower: String): Boolean {
         return typeLower.contains("cpu") ||
@@ -120,6 +140,10 @@ object EnvironmentAudit {
     }
 
     fun readCpuTempC(useRoot: Boolean): Double? {
+        if (useRoot) {
+            val rootSensors = readPreCheckSensorsViaRoot()
+            if (rootSensors.rootGranted) return rootSensors.cpuTempC
+        }
         val thermalRoot = File("/sys/class/thermal")
         val zones = runCatching {
             thermalRoot.listFiles { f -> f.isDirectory && f.name.startsWith("thermal_zone") }
@@ -139,11 +163,23 @@ object EnvironmentAudit {
                 }
             }
         } else {
+            var consecutivePermDenied = 0
             for (idx in 0..24) {
                 val typeFile = File("/sys/class/thermal/thermal_zone$idx/type")
                 val tempFile = File("/sys/class/thermal/thermal_zone$idx/temp")
-                val type = runCatching { typeFile.readText().trim().lowercase(Locale.US) }
-                    .getOrNull() ?: continue
+                val typeResult = runCatching { typeFile.readText().trim().lowercase(Locale.US) }
+                val err = typeResult.exceptionOrNull()
+                if (err != null) {
+                    if (isPermissionDeniedError(err)) {
+                        consecutivePermDenied++
+                        if (consecutivePermDenied >= THERMAL_EACCES_ABORT_THRESHOLD) break
+                    } else {
+                        consecutivePermDenied = 0
+                    }
+                    continue
+                }
+                consecutivePermDenied = 0
+                val type = typeResult.getOrNull() ?: continue
                 if (isCpuThermalType(type)) {
                     val parsed = runCatching { ProcParsers.parseThermalMilliC(tempFile.readText()) }
                         .getOrNull()
@@ -151,8 +187,7 @@ object EnvironmentAudit {
                 }
             }
         }
-        if (!useRoot) return null
-        return readPreCheckSensorsViaRoot().cpuTempC
+        return null
     }
 
     fun parseRootPreCheckOutput(stdout: String): RootPreCheckSensors {
@@ -305,26 +340,35 @@ object EnvironmentAudit {
     }
 
     fun runLivePreCheck(context: Context, useRoot: Boolean = false): LivePreCheck {
-        var temp = readCpuTempC(useRoot = false)
-        var loadParsed = sampleLoadAvg()
         val cores = readCpuCores()
         val battery = readBatteryPct(context)
-        var gov = readCpuGovernor(useRoot = false)
         // Non-invasive hint: avoids unsolicited Superuser popups when Root toggle is off.
         val rootHint = SafeSuExecutor.hasSuBinaryHint()
         var rootUsed = false
+        var temp: Double? = null
+        var loadParsed: LoadAvgParsed? = null
+        var gov: String? = null
 
         if (useRoot) {
+            // Query via root first so SELinux-restricted sysfs_therm/cpufreq nodes are never probed unprivileged.
             val rootSensors = readPreCheckSensorsViaRoot()
             rootUsed = rootSensors.rootGranted
-            if (temp == null) temp = rootSensors.cpuTempC
-            if (loadParsed == null && rootSensors.loadAvg1m != null) {
-                loadParsed = LoadAvgParsed(
-                    load1m = rootSensors.loadAvg1m,
-                    runnableTasks = rootSensors.runnableTasks
-                )
+            if (rootUsed) {
+                temp = rootSensors.cpuTempC
+                if (rootSensors.loadAvg1m != null) {
+                    loadParsed = LoadAvgParsed(
+                        load1m = rootSensors.loadAvg1m,
+                        runnableTasks = rootSensors.runnableTasks
+                    )
+                }
+                gov = rootSensors.cpuGovernor
             }
-            if (gov == null) gov = rootSensors.cpuGovernor
+        }
+
+        if (!rootUsed) {
+            temp = readCpuTempC(useRoot = false)
+            loadParsed = sampleLoadAvg()
+            gov = readCpuGovernor(useRoot = false)
         }
 
         return evaluatePreCheck(
@@ -563,11 +607,11 @@ object EnvironmentAudit {
         baselineSensors: RootPreCheckSensors? = null
     ): EnvironmentInfo {
         val rootAudit = if (rootUsed) collectRootAudit() else RootAuditExtras()
-        val unprivLoad = if (baselineSensors?.loadAvg1m == null) sampleLoadAvg() else null
-        val load1m = baselineSensors?.loadAvg1m ?: unprivLoad?.load1m ?: rootAudit.loadAvg1m
-        val runnable = baselineSensors?.runnableTasks ?: unprivLoad?.runnableTasks ?: rootAudit.runnableTasks
-        val tempC = baselineSensors?.cpuTempC ?: readCpuTempC(useRoot = false) ?: rootAudit.cpuTempC
-        val governor = baselineSensors?.cpuGovernor ?: readCpuGovernor(useRoot = false) ?: rootAudit.cpuGovernor
+        val unprivLoad = if (!rootUsed && baselineSensors?.loadAvg1m == null) sampleLoadAvg() else null
+        val load1m = baselineSensors?.loadAvg1m ?: rootAudit.loadAvg1m ?: unprivLoad?.load1m
+        val runnable = baselineSensors?.runnableTasks ?: rootAudit.runnableTasks ?: unprivLoad?.runnableTasks
+        val tempC = baselineSensors?.cpuTempC ?: rootAudit.cpuTempC ?: if (!rootUsed) readCpuTempC(useRoot = false) else null
+        val governor = baselineSensors?.cpuGovernor ?: rootAudit.cpuGovernor ?: if (!rootUsed) readCpuGovernor(useRoot = false) else null
         return EnvironmentInfo(
             deviceModel = Build.MODEL ?: "unknown",
             manufacturer = Build.MANUFACTURER ?: "unknown",

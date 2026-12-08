@@ -32,9 +32,7 @@ class BenchmarkRunner(private val context: Context) {
 
         val fdsBefore = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
         // Capture thermal/RunQ/governor before probes so benchmark load does not contaminate baseline sensors.
-        val preUnprivTemp = EnvironmentAudit.readCpuTempC(useRoot = false)
-        val preUnprivLoad = EnvironmentAudit.sampleLoadAvg()
-        val preUnprivGov = EnvironmentAudit.readCpuGovernor(useRoot = false)
+        // In root-capable modes, probe via root first to avoid unprivileged sysfs_therm SELinux AVC denials.
         val preRootSensors = if (mode == RunMode.NON_ROOT_ONLY) {
             null
         } else {
@@ -47,13 +45,20 @@ class BenchmarkRunner(private val context: Context) {
             RunMode.AUTO -> rootAvailable
             RunMode.ROOT_FULL -> rootAvailable
         }
-        val baselineSensors = RootPreCheckSensors(
-            rootGranted = rootAvailable,
-            cpuTempC = preUnprivTemp ?: trustedRootSensors?.cpuTempC,
-            loadAvg1m = preUnprivLoad?.load1m ?: trustedRootSensors?.loadAvg1m,
-            runnableTasks = preUnprivLoad?.runnableTasks ?: trustedRootSensors?.runnableTasks,
-            cpuGovernor = preUnprivGov ?: trustedRootSensors?.cpuGovernor
-        )
+        val baselineSensors = if (trustedRootSensors != null) {
+            trustedRootSensors
+        } else {
+            val preUnprivTemp = EnvironmentAudit.readCpuTempC(useRoot = false)
+            val preUnprivLoad = EnvironmentAudit.sampleLoadAvg()
+            val preUnprivGov = EnvironmentAudit.readCpuGovernor(useRoot = false)
+            RootPreCheckSensors(
+                rootGranted = false,
+                cpuTempC = preUnprivTemp,
+                loadAvg1m = preUnprivLoad?.load1m,
+                runnableTasks = preUnprivLoad?.runnableTasks,
+                cpuGovernor = preUnprivGov
+            )
+        }
         if (mode == RunMode.ROOT_FULL && !rootAvailable) {
             warnings += "Root Full mode selected, but su access is unavailable. Falling back to Non-Root."
         }
@@ -63,8 +68,13 @@ class BenchmarkRunner(private val context: Context) {
         currentCoroutineContext().ensureActive()
         val nativeFdsBefore = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
         val nativeRes = NativeProbe.runNativeSuite()
-        val nativeFdsAfter = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
-        if (nativeFdsBefore >= 0 && nativeFdsAfter >= 0 && nativeFdsAfter > nativeFdsBefore + 1) {
+        var nativeFdsAfter = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
+        if (isFdGrowthSuspicious(nativeFdsBefore, nativeFdsAfter, NATIVE_PROBE_FD_TRANSIENT_TOLERANCE)) {
+            // Allow transient UI/RenderThread GPU fence & Binder FDs to settle before warning.
+            delay(60L)
+            nativeFdsAfter = NativeProbe.nativeCountOpenFds()
+        }
+        if (isFdGrowthSuspicious(nativeFdsBefore, nativeFdsAfter, NATIVE_PROBE_FD_TRANSIENT_TOLERANCE)) {
             warnings += "Native probe FD delta detected: before=$nativeFdsBefore, after=$nativeFdsAfter."
         }
 
@@ -206,8 +216,12 @@ class BenchmarkRunner(private val context: Context) {
             }
         }
 
-        val fdsAfter = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
-        if (fdsBefore >= 0 && fdsAfter >= 0 && fdsAfter > fdsBefore + 12) {
+        var fdsAfter = if (NativeProbe.isAvailable()) NativeProbe.nativeCountOpenFds() else -1
+        if (isFdGrowthSuspicious(fdsBefore, fdsAfter, PROCESS_RUN_FD_TRANSIENT_TOLERANCE)) {
+            delay(60L)
+            fdsAfter = NativeProbe.nativeCountOpenFds()
+        }
+        if (isFdGrowthSuspicious(fdsBefore, fdsAfter, PROCESS_RUN_FD_TRANSIENT_TOLERANCE)) {
             warnings += "Process FD growth during run: before=$fdsBefore, after=$fdsAfter."
         }
 
@@ -395,6 +409,16 @@ class BenchmarkRunner(private val context: Context) {
     }
 
     companion object {
+        // /proc/self/fd is process-wide; Compose/RenderThread GPU fences and Binder calls
+        // routinely churn 2-6 transient FDs while native probes execute on another thread.
+        internal const val NATIVE_PROBE_FD_TRANSIENT_TOLERANCE = 8
+        internal const val PROCESS_RUN_FD_TRANSIENT_TOLERANCE = 12
+
+        internal fun isFdGrowthSuspicious(before: Int, after: Int, tolerance: Int): Boolean {
+            return before >= 0 && after >= 0 &&
+                after.toLong() > before.toLong() + tolerance.coerceAtLeast(0).toLong()
+        }
+
         internal fun validateColdStartTarget(component: String, selfPackageName: String): String? {
             if (!SafeSuExecutor.isValidComponent(component)) {
                 return "Invalid cold-start component format: $component"
