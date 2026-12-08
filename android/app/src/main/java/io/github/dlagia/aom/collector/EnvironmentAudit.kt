@@ -458,7 +458,7 @@ object EnvironmentAudit {
                             MOD_ZYG=${'$'}((MOD_ZYG + 1))
                         fi
                         m_base="${'$'}{m##*/}"
-                        if [ -z "${'$'}META_ID" ] && [ -f "${'$'}m/module.prop" ] && grep -qiE '^metamodule=(1|true|yes)${'$'}' "${'$'}m/module.prop" 2>/dev/null; then
+                        if [ -z "${'$'}META_ID" ] && [ -f "${'$'}m/module.prop" ] && tr -d '\r' < "${'$'}m/module.prop" 2>/dev/null | grep -qiE '^metamodule=(1|true|yes)${'$'}'; then
                             META_ID=${'$'}(grep '^id=' "${'$'}m/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r\n')
                             [ -z "${'$'}META_ID" ] && META_ID="${'$'}m_base"
                         fi

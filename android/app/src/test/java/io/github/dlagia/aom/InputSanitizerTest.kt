@@ -1,13 +1,20 @@
 package io.github.dlagia.aom
 
 import io.github.dlagia.aom.collector.BenchmarkRunner
+import io.github.dlagia.aom.collector.CommandResult
 import io.github.dlagia.aom.collector.SafeSuExecutor
 import io.github.dlagia.aom.model.RunMode
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 class InputSanitizerTest {
 
@@ -54,5 +61,42 @@ class InputSanitizerTest {
         for (mode in RunMode.entries) {
             assertTrue(mode.summary.isNotBlank())
         }
+    }
+
+    @Test
+    fun safeSuExecutorInterruptPreservesFlagAndCleansUpReaderThreads() {
+        val started = CountDownLatch(1)
+        val resultRef = AtomicReference<CommandResult>()
+        val flagPreserved = AtomicBoolean(false)
+        val elapsedMs = AtomicReference<Long>(0L)
+
+        val worker = thread(start = true, name = "test-su-interrupt") {
+            val t0 = System.nanoTime()
+            started.countDown()
+            val res = SafeSuExecutor.runLocal(listOf("sleep", "5"), timeoutMs = 5000L)
+            elapsedMs.set((System.nanoTime() - t0) / 1_000_000L)
+            flagPreserved.set(Thread.currentThread().isInterrupted)
+            // Clear before thread exits
+            Thread.interrupted()
+            resultRef.set(res)
+        }
+
+        assertTrue(started.await(2, TimeUnit.SECONDS))
+        Thread.sleep(150L)
+        worker.interrupt()
+        worker.join(3000L)
+        assertFalse("Worker thread should exit promptly after interrupt", worker.isAlive)
+
+        val res = resultRef.get()
+        assertNotNull(res)
+        assertEquals("interrupted", res.stderr)
+        assertFalse(res.ok)
+        assertTrue("Interrupt flag must remain preserved after finally joins reader threads", flagPreserved.get())
+        assertTrue("Expected prompt abort (<2500ms), got ${elapsedMs.get()}ms", elapsedMs.get() < 2500L)
+
+        val lingeringReaders = Thread.getAllStackTraces().keys.filter {
+            it.isAlive && (it.name == "aom-stdout" || it.name == "aom-stderr")
+        }
+        assertTrue("Reader threads leaked after interrupt: $lingeringReaders", lingeringReaders.isEmpty())
     }
 }

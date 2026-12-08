@@ -69,6 +69,7 @@ object SafeSuExecutor {
         var process: Process? = null
         var outThread: Thread? = null
         var errThread: Thread? = null
+        var interrupted = false
         return try {
             val proc = ProcessBuilder(cmd).start()
             process = proc
@@ -104,8 +105,9 @@ object SafeSuExecutor {
                 stderr = stderrRef.get(),
                 timedOut = !finished
             )
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
+        } catch (_: InterruptedException) {
+            // Defer restoring the interrupt flag until finally finishes joining reader threads.
+            interrupted = true
             CommandResult(
                 exitCode = -1,
                 stdout = "",
@@ -128,9 +130,19 @@ object SafeSuExecutor {
                 runCatching { proc.errorStream.close() }
                 runCatching { proc.outputStream.close() }
             }
-            // Ensure reader threads exit promptly on cancellation/error paths too.
-            outThread?.let { t -> if (t.isAlive) runCatching { t.join(500L) } }
-            errThread?.let { t -> if (t.isAlive) runCatching { t.join(500L) } }
+            // Join reader threads while un-interrupted so cleanup actually completes without leaking threads.
+            for (t in listOf(outThread, errThread)) {
+                if (t != null && t.isAlive) {
+                    try {
+                        t.join(500L)
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt()
+            }
         }
     }
 

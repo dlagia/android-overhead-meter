@@ -7,6 +7,7 @@ import io.github.dlagia.aom.model.MetricMeasurement
 import io.github.dlagia.aom.model.RunMode
 import io.github.dlagia.aom.nativebridge.NativeProbe
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -37,7 +38,7 @@ class BenchmarkRunner(private val context: Context) {
         val preRootSensors = if (mode == RunMode.NON_ROOT_ONLY) {
             null
         } else {
-            EnvironmentAudit.readPreCheckSensorsViaRoot()
+            runInterruptible { EnvironmentAudit.readPreCheckSensorsViaRoot() }
         }
         val trustedRootSensors = preRootSensors?.takeIf { it.rootGranted }
         val rootAvailable = trustedRootSensors != null
@@ -172,13 +173,15 @@ class BenchmarkRunner(private val context: Context) {
         // 3. Environment & Root System/Kernel/Zygote/Boot Audit
         onProgress(0.70f, "Auditing environment, Kernel Slab, and Zygote memory...")
         currentCoroutineContext().ensureActive()
-        val env = EnvironmentAudit.buildEnvironmentInfo(
-            context = context,
-            rootAvailable = rootAvailable,
-            rootUsed = useRoot,
-            hookMarkers = nativeRes.detectedHookMarkers,
-            baselineSensors = baselineSensors
-        )
+        val env = runInterruptible {
+            EnvironmentAudit.buildEnvironmentInfo(
+                context = context,
+                rootAvailable = rootAvailable,
+                rootUsed = useRoot,
+                hookMarkers = nativeRes.detectedHookMarkers,
+                baselineSensors = baselineSensors
+            )
+        }
 
         if (env.cpuTempC != null && env.cpuTempC >= 44.0) {
             warnings += "Elevated CPU temperature (${"%.1f".format(Locale.US, env.cpuTempC)}C). Results may reflect thermal throttling."
@@ -223,11 +226,12 @@ class BenchmarkRunner(private val context: Context) {
         )
     }
 
-    private fun collectRootSystemMetrics(
+    private suspend fun collectRootSystemMetrics(
         metrics: MutableMap<String, MetricMeasurement>,
         warnings: MutableList<String>
     ) {
-        val memRes = SafeSuExecutor.runSu("cat /proc/meminfo", 4000L)
+        currentCoroutineContext().ensureActive()
+        val memRes = runInterruptible { SafeSuExecutor.runSu("cat /proc/meminfo", 4000L) }
         if (memRes.ok) {
             val parsed = ProcParsers.parseMemInfo(memRes.stdout)
             if (parsed.slabKb > 0L) {
@@ -241,6 +245,7 @@ class BenchmarkRunner(private val context: Context) {
             warnings += "Failed to read /proc/meminfo via root."
         }
 
+        currentCoroutineContext().ensureActive()
         val zygoteScript = """
             for p in ${'$'}(pidof zygote64 zygote 2>/dev/null); do
                 if [ -r "/proc/${'$'}p/smaps_rollup" ]; then
@@ -250,7 +255,7 @@ class BenchmarkRunner(private val context: Context) {
                 fi
             done
         """.trimIndent()
-        val zygRes = SafeSuExecutor.runSu(zygoteScript, 6000L)
+        val zygRes = runInterruptible { SafeSuExecutor.runSu(zygoteScript, 6000L) }
         if (zygRes.ok && zygRes.stdout.isNotBlank()) {
             val parsed = ProcParsers.parseSmapsOrRollup(zygRes.stdout)
             if (parsed.pssKb > 0L) {
@@ -262,6 +267,7 @@ class BenchmarkRunner(private val context: Context) {
             }
         }
 
+        currentCoroutineContext().ensureActive()
         val sysSrvScript = """
             p=${'$'}(pidof system_server 2>/dev/null | awk '{print ${'$'}1}')
             if [ -n "${'$'}p" ]; then
@@ -272,7 +278,7 @@ class BenchmarkRunner(private val context: Context) {
                 fi
             fi
         """.trimIndent()
-        val sysRes = SafeSuExecutor.runSu(sysSrvScript, 6000L)
+        val sysRes = runInterruptible { SafeSuExecutor.runSu(sysSrvScript, 6000L) }
         if (sysRes.ok && sysRes.stdout.isNotBlank()) {
             val parsed = ProcParsers.parseSmapsOrRollup(sysRes.stdout)
             if (parsed.pssKb > 0L) {
@@ -284,7 +290,8 @@ class BenchmarkRunner(private val context: Context) {
             }
         }
 
-        val bootRes = SafeSuExecutor.runSu("cat /data/adb/aom/boot_snapshot.json 2>/dev/null", 3000L)
+        currentCoroutineContext().ensureActive()
+        val bootRes = runInterruptible { SafeSuExecutor.runSu("cat /data/adb/aom/boot_snapshot.json 2>/dev/null", 3000L) }
         var gotBootCompleted = false
         if (bootRes.ok && bootRes.stdout.trim().startsWith("{")) {
             val boot = ProcParsers.parseBootSnapshotJson(bootRes.stdout)
@@ -307,7 +314,8 @@ class BenchmarkRunner(private val context: Context) {
             }
         }
         if (!gotBootCompleted) {
-            val propRes = SafeSuExecutor.runSu("getprop | grep ro.boottime", 3000L)
+            currentCoroutineContext().ensureActive()
+            val propRes = runInterruptible { SafeSuExecutor.runSu("getprop | grep ro.boottime", 3000L) }
             val fallbackMs = if (propRes.ok) ProcParsers.parseBootTimePropsMs(propRes.stdout) else null
             if (fallbackMs != null) {
                 metrics["boot_completed_ms"] = MetricMeasurement(
@@ -356,11 +364,20 @@ class BenchmarkRunner(private val context: Context) {
             if (launchedTarget) {
                 val selfPkg = context.packageName
                 if (SafeSuExecutor.isValidPackage(selfPkg)) {
-                    // FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_REORDER_TO_FRONT (0x30020000)
-                    SafeSuExecutor.runSu(
-                        "am start -n '$selfPkg/.ui.MainActivity' -f 0x30020000",
-                        4000L
-                    )
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        // Clear any stale thread interrupt from cancellation so returning AOM
+                        // to foreground is not immediately aborted inside SafeSuExecutor.
+                        val hadInterrupt = Thread.interrupted()
+                        try {
+                            // FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_REORDER_TO_FRONT (0x30020000)
+                            SafeSuExecutor.runSu(
+                                "am start -n '$selfPkg/.ui.MainActivity' -f 0x30020000",
+                                4000L
+                            )
+                        } finally {
+                            if (hadInterrupt) Thread.currentThread().interrupt()
+                        }
+                    }
                 }
             }
         }

@@ -206,8 +206,8 @@ private fun AomApp(vm: MainViewModel = viewModel()) {
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3 },
-                    icon = { Icon(Icons.Default.Info, contentDescription = "Reference") },
-                    label = { Text("Reference") }
+                    icon = { Icon(Icons.Default.Info, contentDescription = "Guide") },
+                    label = { Text("Guide") }
                 )
             }
         }

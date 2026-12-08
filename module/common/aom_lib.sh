@@ -155,7 +155,7 @@ aom_detect_metamodule() {
             [ -d "$m" ] || continue
             if [ ! -f "$m/disable" ] && [ ! -f "$m/remove" ]; then
                 m_base="${m##*/}"
-                if [ -f "$m/module.prop" ] && grep -qiE '^metamodule=(1|true|yes)$' "$m/module.prop" 2>/dev/null; then
+                if [ -f "$m/module.prop" ] && tr -d '\r' < "$m/module.prop" 2>/dev/null | grep -qiE '^metamodule=(1|true|yes)$'; then
                     meta_id=$(grep '^id=' "$m/module.prop" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r\n')
                     [ -z "$meta_id" ] && meta_id="$m_base"
                     break

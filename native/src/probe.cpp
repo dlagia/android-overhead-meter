@@ -23,8 +23,6 @@ namespace aom {
 
 namespace {
 
-volatile uint64_t g_sink = 0;
-
 struct ClockState {
     clockid_t clk = CLOCK_MONOTONIC;
     const char* name = "CLOCK_MONOTONIC";
@@ -242,8 +240,12 @@ uint64_t scan_directory_getdents64(const char* dir_path, bool& ok_out) {
         long bpos = 0;
         const long kMinDirentHeader = static_cast<long>(offsetof(LinuxDirent64, d_name));
         while (bpos + kMinDirentHeader <= nread) {
-            const auto* d = reinterpret_cast<const LinuxDirent64*>(buf + bpos);
-            const long reclen = static_cast<long>(d->d_reclen);
+            unsigned short reclen_raw = 0;
+            std::memcpy(
+                &reclen_raw,
+                buf + bpos + offsetof(LinuxDirent64, d_reclen),
+                sizeof(reclen_raw));
+            const long reclen = static_cast<long>(reclen_raw);
             if (reclen < kMinDirentHeader || bpos + reclen > nread) {
                 return entries;
             }
@@ -502,6 +504,7 @@ int count_open_fds() {
 }
 
 ProbeReport run_native_probe(const ProbeConfig& cfg) {
+    volatile uint64_t sink = 0;
     ProbeReport report;
     report.timestamp_ms = epoch_ms();
     report.uid = static_cast<uint32_t>(::getuid());
@@ -551,7 +554,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
         clock_state.clk, vfs_warmup_batches, cfg.vfs_iterations, kVfsBatch, [&]() {
             struct stat st {};
             const int rc = ::stat(existing_path.c_str(), &st);
-            g_sink += static_cast<uint64_t>(rc == 0 ? st.st_ino : 1);
+            sink += static_cast<uint64_t>(rc == 0 ? st.st_ino : 1);
         });
 
     // 2. VFS stat() on SuSFS / root-hide probe paths (each batch covers exact full rotations of all paths)
@@ -565,7 +568,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
                 ++idx;
                 struct stat st {};
                 const int rc = ::stat(p.c_str(), &st);
-                g_sink += static_cast<uint64_t>(rc == 0 ? st.st_size : errno);
+                sink += static_cast<uint64_t>(rc == 0 ? st.st_size : errno);
             });
     }
 
@@ -573,7 +576,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
     report.open_close_existing_ns = bench_batched_ns(
         clock_state.clk, vfs_warmup_batches, cfg.vfs_iterations, kVfsBatch, [&]() {
             UniqueFd fd(::openat(AT_FDCWD, existing_path.c_str(), O_RDONLY | O_CLOEXEC));
-            g_sink += static_cast<uint64_t>(fd.valid() ? fd.get() : errno);
+            sink += static_cast<uint64_t>(fd.valid() ? fd.get() : errno);
         });
 
     // 4. VFS getdents64() directory enumeration (triggers overlayfs merge + SuSFS filldir hooks)
@@ -587,7 +590,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
             if (ok) {
                 last_entries = n;
             }
-            g_sink += n;
+            sink += n;
         });
     }
     report.scan_dir_entry_count = last_entries;
@@ -601,7 +604,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
             last_maps_bytes = r.bytes_read;
             last_maps.swap(r.content);
         }
-        g_sink += r.bytes_read;
+        sink += r.bytes_read;
     });
     if (!last_maps.empty()) {
         report.maps_audit = audit_maps_content(last_maps, last_maps_bytes);
@@ -615,7 +618,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
             last_mountinfo_bytes = r.bytes_read;
             last_mountinfo.swap(r.content);
         }
-        g_sink += r.bytes_read;
+        sink += r.bytes_read;
     });
     if (!last_mountinfo.empty()) {
         report.mountinfo_audit = audit_mountinfo(last_mountinfo, last_mountinfo_bytes);
@@ -623,7 +626,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
 
     report.read_proc_status_us = bench_us(clock_state.clk, cfg.procfs_warmup, cfg.procfs_iterations, [&]() {
         ReadResult r = read_file_bounded("/proc/self/status", 1024u * 1024u);
-        g_sink += r.bytes_read;
+        sink += r.bytes_read;
     });
 
     // 6. Interleaved userspace PLT/libc wrapper vs raw Linux syscall latency
@@ -632,8 +635,8 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
     const uint32_t sys_warmup = std::max<uint32_t>(4u, std::min<uint32_t>(cfg.syscall_warmup, 20u));
     bench_interleaved_batched_ns(
         clock_state.clk, sys_warmup, sys_batches, 32u,
-        [&]() { g_sink += static_cast<uint64_t>(::getpid()); },
-        [&]() { g_sink += static_cast<uint64_t>(::syscall(SYS_getpid)); },
+        [&]() { sink += static_cast<uint64_t>(::getpid()); },
+        [&]() { sink += static_cast<uint64_t>(::syscall(SYS_getpid)); },
         report.libc_getpid_ns,
         report.raw_sys_getpid_ns);
     if (report.raw_sys_getpid_ns.median > 1e-9) {
@@ -647,11 +650,11 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
         clock_state.clk, vfs_warmup_batches, cfg.vfs_iterations, kVfsBatch,
         [&]() {
             const int rc = ::faccessat(AT_FDCWD, access_target, F_OK, 0);
-            g_sink += static_cast<uint64_t>(rc == 0 ? 1 : errno);
+            sink += static_cast<uint64_t>(rc == 0 ? 1 : errno);
         },
         [&]() {
             const long rc = ::syscall(SYS_faccessat, AT_FDCWD, access_target, F_OK, 0);
-            g_sink += static_cast<uint64_t>(rc == 0 ? 1 : errno);
+            sink += static_cast<uint64_t>(rc == 0 ? 1 : errno);
         },
         report.libc_faccessat_ns,
         report.raw_sys_faccessat_ns);
@@ -683,6 +686,7 @@ ProbeReport run_native_probe(const ProbeConfig& cfg) {
             static_cast<double>(report.rusage_sys_us) / static_cast<double>(total_cpu);
     }
 
+    (void)sink;
     return report;
 }
 

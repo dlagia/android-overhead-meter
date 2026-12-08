@@ -21,11 +21,13 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 data class UiState(
@@ -92,7 +94,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isCheckingPreCheck = true) }
         preCheckJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val check = EnvironmentAudit.runLivePreCheck(appContext, useRoot = useRoot)
+                val check = runInterruptible { EnvironmentAudit.runLivePreCheck(appContext, useRoot = useRoot) }
                 if (preCheckSeq.get() == seq) {
                     _uiState.update { it.copy(preCheck = check, isCheckingPreCheck = false) }
                 }
@@ -216,13 +218,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lastError = e.message ?: "Unknown error"
                     )
                 }
+            } finally {
+                if (activeJob === currentCoroutineContext()[Job]) {
+                    activeJob = null
+                }
             }
         }
     }
 
     fun cancelRun() {
         activeJob?.cancel()
-        activeJob = null
     }
 
     fun deleteSnapshot(id: String) {
@@ -294,102 +299,108 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(isExporting = true, exportMessage = "Writing ${format.label} to device storage...", lastError = null)
         }
         exportJob = viewModelScope.launch {
-            val result = try {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        val includeRoot = state.selectedMode != RunMode.NON_ROOT_ONLY
-                        // Validate prerequisites and gather root dump BEFORE opening the SAF stream so
-                        // failed/cancelled exports never hold open FDs during su or leave 0-byte files.
-                        val cmpReport = if (format == ExportFormat.COMPARE_MD) {
-                            state.comparisonReport
-                                ?: error("Select two distinct snapshots in A/B Delta first.")
-                        } else {
-                            state.comparisonReport
-                        }
-                        val multiReport = if (format == ExportFormat.MULTI_MD) {
-                            state.multiModuleReport
-                                ?: error("Select Baseline, >=2 Singles, and Combined in Multi-Mod first.")
-                        } else {
-                            state.multiModuleReport
-                        }
-                        val sysAudit = if (format == ExportFormat.DIAGNOSTIC_LOG || format == ExportFormat.FULL_ZIP) {
-                            LogExporter.collectSystemAuditDump(includeRoot)
-                        } else {
-                            null
-                        }
-                        val out = appContext.contentResolver.openOutputStream(uri, "wt")
-                            ?: error("Unable to open destination file stream.")
-                        out.use { stream ->
-                            when (format) {
-                                ExportFormat.JSON_ALL -> {
-                                    stream.write(
-                                        LogExporter.buildAllSnapshotsJson(state.snapshots)
-                                            .toByteArray(StandardCharsets.UTF_8)
-                                    )
-                                }
-                                ExportFormat.CSV_METRICS -> {
-                                    stream.write(
-                                        LogExporter.buildMetricsCsv(state.snapshots)
-                                            .toByteArray(StandardCharsets.UTF_8)
-                                    )
-                                }
-                                ExportFormat.DIAGNOSTIC_LOG -> {
-                                    val logText = LogExporter.buildDiagnosticLog(
-                                        snapshots = state.snapshots,
-                                        comparison = cmpReport,
-                                        multiModule = multiReport,
-                                        rootAuditLog = sysAudit
-                                    )
-                                    stream.write(logText.toByteArray(StandardCharsets.UTF_8))
-                                }
-                                ExportFormat.COMPARE_MD -> {
-                                    stream.write(
-                                        LogExporter.buildComparisonMarkdownText(cmpReport!!)
-                                            .toByteArray(StandardCharsets.UTF_8)
-                                    )
-                                }
-                                ExportFormat.MULTI_MD -> {
-                                    stream.write(
-                                        LogExporter.buildMultiModuleMarkdownText(multiReport!!)
-                                            .toByteArray(StandardCharsets.UTF_8)
-                                    )
-                                }
-                                ExportFormat.FULL_ZIP -> {
-                                    LogExporter.writeFullZipBundle(
-                                        output = stream,
-                                        snapshots = state.snapshots,
-                                        comparison = cmpReport,
-                                        multiModule = multiReport,
-                                        rootAuditLog = sysAudit
-                                    )
-                                }
+            try {
+                val result = try {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val includeRoot = state.selectedMode != RunMode.NON_ROOT_ONLY
+                            // Validate prerequisites and gather root dump BEFORE opening the SAF stream so
+                            // failed/cancelled exports never hold open FDs during su or leave 0-byte files.
+                            val cmpReport = if (format == ExportFormat.COMPARE_MD) {
+                                state.comparisonReport
+                                    ?: error("Select two distinct snapshots in A/B Delta first.")
+                            } else {
+                                state.comparisonReport
                             }
-                            stream.flush()
+                            val multiReport = if (format == ExportFormat.MULTI_MD) {
+                                state.multiModuleReport
+                                    ?: error("Select Baseline, >=2 Singles, and Combined in Multi-Mod first.")
+                            } else {
+                                state.multiModuleReport
+                            }
+                            val sysAudit = if (format == ExportFormat.DIAGNOSTIC_LOG || format == ExportFormat.FULL_ZIP) {
+                                runInterruptible { LogExporter.collectSystemAuditDump(includeRoot) }
+                            } else {
+                                null
+                            }
+                            val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                                ?: error("Unable to open destination file stream.")
+                            out.use { stream ->
+                                when (format) {
+                                    ExportFormat.JSON_ALL -> {
+                                        stream.write(
+                                            LogExporter.buildAllSnapshotsJson(state.snapshots)
+                                                .toByteArray(StandardCharsets.UTF_8)
+                                        )
+                                    }
+                                    ExportFormat.CSV_METRICS -> {
+                                        stream.write(
+                                            LogExporter.buildMetricsCsv(state.snapshots)
+                                                .toByteArray(StandardCharsets.UTF_8)
+                                        )
+                                    }
+                                    ExportFormat.DIAGNOSTIC_LOG -> {
+                                        val logText = LogExporter.buildDiagnosticLog(
+                                            snapshots = state.snapshots,
+                                            comparison = cmpReport,
+                                            multiModule = multiReport,
+                                            rootAuditLog = sysAudit
+                                        )
+                                        stream.write(logText.toByteArray(StandardCharsets.UTF_8))
+                                    }
+                                    ExportFormat.COMPARE_MD -> {
+                                        stream.write(
+                                            LogExporter.buildComparisonMarkdownText(cmpReport!!)
+                                                .toByteArray(StandardCharsets.UTF_8)
+                                        )
+                                    }
+                                    ExportFormat.MULTI_MD -> {
+                                        stream.write(
+                                            LogExporter.buildMultiModuleMarkdownText(multiReport!!)
+                                                .toByteArray(StandardCharsets.UTF_8)
+                                        )
+                                    }
+                                    ExportFormat.FULL_ZIP -> {
+                                        LogExporter.writeFullZipBundle(
+                                            output = stream,
+                                            snapshots = state.snapshots,
+                                            comparison = cmpReport,
+                                            multiModule = multiReport,
+                                            rootAuditLog = sysAudit
+                                        )
+                                    }
+                                }
+                                stream.flush()
+                            }
                         }
                     }
+                } catch (e: CancellationException) {
+                    _uiState.update { it.copy(isExporting = false, exportMessage = null) }
+                    throw e
                 }
-            } catch (e: CancellationException) {
-                _uiState.update { it.copy(isExporting = false, exportMessage = null) }
-                throw e
-            }
-            val err = result.exceptionOrNull()
-            if (err is CancellationException) {
-                _uiState.update { it.copy(isExporting = false, exportMessage = null) }
-                throw err
-            }
-            _uiState.update {
-                if (result.isSuccess) {
-                    it.copy(
-                        isExporting = false,
-                        exportMessage = "Saved ${format.label} to device storage.",
-                        lastError = null
-                    )
-                } else {
-                    it.copy(
-                        isExporting = false,
-                        exportMessage = null,
-                        lastError = "Export failed: ${err?.message ?: "unknown error"}"
-                    )
+                val err = result.exceptionOrNull()
+                if (err is CancellationException) {
+                    _uiState.update { it.copy(isExporting = false, exportMessage = null) }
+                    throw err
+                }
+                _uiState.update {
+                    if (result.isSuccess) {
+                        it.copy(
+                            isExporting = false,
+                            exportMessage = "Saved ${format.label} to device storage.",
+                            lastError = null
+                        )
+                    } else {
+                        it.copy(
+                            isExporting = false,
+                            exportMessage = null,
+                            lastError = "Export failed: ${err?.message ?: "unknown error"}"
+                        )
+                    }
+                }
+            } finally {
+                if (exportJob === currentCoroutineContext()[Job]) {
+                    exportJob = null
                 }
             }
         }
