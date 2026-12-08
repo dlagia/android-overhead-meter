@@ -33,7 +33,7 @@ Follow these procedures to obtain clean, reproducible, low-noise overhead measur
 
 ## Scenario 2: Single Root Module Overhead
 
-1. *(Optional, recommended for boot phase timing)* Flash `aom-collector-v1.4.3.zip` in Magisk / KernelSU / APatch. It has **0 background daemons, 0 mounts, and 0 Zygisk code**. See [INSTALL_AND_UNINSTALL.md](INSTALL_AND_UNINSTALL.md) for full setup and verification steps.
+1. *(Optional, recommended for boot phase timing)* Flash `aom-collector-v1.4.4.zip` in Magisk / KernelSU / APatch. It has **0 background daemons, 0 mounts, and 0 Zygisk code**. See [INSTALL_AND_UNINSTALL.md](INSTALL_AND_UNINSTALL.md) for full setup and verification steps.
 2. **Capture Baseline (A)**:
    - Disable the target module (leave only `aom_collector` enabled if installed), reboot, wait 2–3 minutes idle.
    - Select **`AUTO`** (or **`ROOT FULL`** to include cold-start), label `Baseline 0 Mods`, tap **Run Benchmark**.
